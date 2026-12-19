@@ -1,0 +1,594 @@
+#!/usr/bin/env node
+/**
+ * CommitX CLI — Interactive prompt and direct command router.
+ *
+ * Uses only Node.js built-in modules (node:fs, node:path, node:readline,
+ * node:child_process, node:url). Zero external packages.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { CommitXError } from './src/engine.js';
+import { initProject, loadProject, getConfigPath } from './src/storage.js';
+import { detectProject, describeStorageState } from './src/rules.js';
+import { createUI } from './src/ui.js';
+
+const VERSION = '1.0.0';
+
+/**
+ * Splits a command line into argument tokens, supporting single and double
+ * quotes while preserving Windows backslashes in file paths.
+ */
+export function parseCommandLine(line) {
+  if (typeof line !== 'string') {
+    return [];
+  }
+
+  const tokens = [];
+  let current = '';
+  let inToken = false;
+  let quote = null;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+
+    current += ch;
+    inToken = true;
+  }
+
+  if (quote) {
+    throw new CommitXError(
+      'INVALID_COMMAND',
+      `Unclosed ${quote === '"' ? 'double' : 'single'} quote in command.`
+    );
+  }
+
+  if (inToken) {
+    tokens.push(current);
+  }
+
+  return tokens;
+}
+
+/**
+ * Buffered single-interface line reader that handles both interactive TTY input
+ * and piped multi-line stdin cleanly without losing lines on EOF.
+ */
+function createLineReader(input, output) {
+  const rl = readline.createInterface({
+    input,
+    output,
+    terminal: Boolean(input.isTTY),
+  });
+
+  const queue = [];
+  let waiter = null;
+  let closed = false;
+
+  rl.on('line', (line) => {
+    if (waiter) {
+      const resolve = waiter;
+      waiter = null;
+      resolve(line);
+    } else {
+      queue.push(line);
+    }
+  });
+
+  rl.on('close', () => {
+    closed = true;
+    if (waiter) {
+      const resolve = waiter;
+      waiter = null;
+      resolve(null);
+    }
+  });
+
+  async function ask(promptStr = '') {
+    if (promptStr && input.isTTY) {
+      output.write(promptStr);
+    } else if (promptStr && !input.isTTY && queue.length === 0 && !closed) {
+      output.write(promptStr);
+    }
+
+    if (queue.length > 0) {
+      return queue.shift();
+    }
+    if (closed) {
+      return null;
+    }
+    return new Promise((resolve) => {
+      waiter = resolve;
+    });
+  }
+
+  function close() {
+    rl.close();
+  }
+
+  return { ask, close };
+}
+
+function spawnProjectCommand(detected) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      // Security: always pass separate argument array with shell: false
+      child = spawn(detected.command, detected.args, {
+        cwd: detected.cwd,
+        stdio: 'inherit',
+        shell: false,
+      });
+    } catch (err) {
+      resolve({ ok: false, code: 1, error: err.message });
+      return;
+    }
+
+    child.on('error', (err) => {
+      resolve({ ok: false, code: 1, error: err.message });
+    });
+
+    child.on('close', (exitCode) => {
+      const code = typeof exitCode === 'number' ? exitCode : 0;
+      resolve({ ok: code === 0, code, error: null });
+    });
+  });
+}
+
+function getStorageLabel(projectDir) {
+  if (!fs.existsSync(getConfigPath(projectDir))) {
+    return 'not initialized (run "init")';
+  }
+  try {
+    const { config, engine } = loadProject(projectDir);
+    const state = engine.getStorageState();
+    return `${config.storageType} (${describeStorageState(state)})`;
+  } catch (err) {
+    return `error (${err.message})`;
+  }
+}
+
+function parseInitArgs(args) {
+  if (args.length === 0) {
+    return { interactive: true };
+  }
+
+  const first = args[0].toLowerCase();
+  if (first === 'local' || first === '--local') {
+    return {
+      interactive: false,
+      storageType: 'local',
+      storePath: args[1] ?? null,
+    };
+  }
+  if (first === 'drive' || first === '--drive') {
+    if (!args[1]) {
+      throw new CommitXError(
+        'INVALID_COMMAND',
+        'Usage: init drive <path-to-google-drive-synced-folder>'
+      );
+    }
+    return {
+      interactive: false,
+      storageType: 'drive',
+      storePath: args[1],
+    };
+  }
+
+  throw new CommitXError(
+    'INVALID_COMMAND',
+    `Unknown init option "${args[0]}". Use "init", "init local [path]", or "init drive <path>".`
+  );
+}
+
+function parsePushMessage(args) {
+  if (args.length === 0) {
+    return null;
+  }
+  if (args[0] === '-m' || args[0] === '--message') {
+    if (args.length < 2) {
+      throw new CommitXError('INVALID_COMMAND', 'Usage: push -m "<message>"');
+    }
+    return args.slice(1).join(' ');
+  }
+  return args.join(' ');
+}
+
+/**
+ * Executes a single CommitX command and returns an exit code (0 = ok, 1 = error).
+ */
+export async function executeCommand(cmd, args, ctx) {
+  const {
+    projectDir,
+    ui,
+    stdout,
+    stderr,
+    ask,
+    stepNumber = 1,
+    spawnRunner = spawnProjectCommand,
+  } = ctx;
+
+  const out = (line = '') => stdout.write(`${line}\n`);
+  const errOut = (line = '') => stderr.write(`${line}\n`);
+  const command = String(cmd || '').toLowerCase();
+
+  try {
+    switch (command) {
+      case 'help':
+      case '--help':
+      case '-h': {
+        out(ui.banner());
+        out(ui.section(stepNumber, 'COMMANDS'));
+        out(ui.helpText());
+        return 0;
+      }
+
+      case '--version':
+      case '-v':
+      case 'version': {
+        out(`commitx ${VERSION}`);
+        return 0;
+      }
+
+      case 'init': {
+        out(ui.section(stepNumber, 'INIT'));
+
+        // Check existing store before prompting so old snapshots are never wiped
+        if (fs.existsSync(getConfigPath(projectDir))) {
+          const existing = initProject(projectDir);
+          out(ui.warn(existing.warning));
+          return 0;
+        }
+
+        const parsed = parseInitArgs(args);
+        let storageType = parsed.storageType;
+        let storePath = parsed.storePath;
+
+        if (parsed.interactive) {
+          const answer = await ask('  Storage type [local / drive] (default: local): ');
+          if (answer === null) {
+            out(ui.warn('Init cancelled.'));
+            return 1;
+          }
+          const choice = answer.trim().toLowerCase() || 'local';
+          if (choice !== 'local' && choice !== 'drive') {
+            throw new CommitXError(
+              'INVALID_INPUT',
+              `Unknown storage type "${choice}". Choose "local" or "drive".`
+            );
+          }
+          storageType = choice;
+
+          if (storageType === 'drive') {
+            const driveAnswer = await ask('  Google Drive synced folder path: ');
+            if (driveAnswer === null || driveAnswer.trim().length === 0) {
+              throw new CommitXError(
+                'INVALID_INPUT',
+                'Drive storage requires a synced folder path.'
+              );
+            }
+            storePath = driveAnswer.trim();
+          } else {
+            const localAnswer = await ask('  Local store folder (Enter for default .commitx): ');
+            storePath = localAnswer && localAnswer.trim().length > 0 ? localAnswer.trim() : null;
+          }
+        }
+
+        const result = initProject(projectDir, { storageType, storePath });
+        if (result.alreadyExists) {
+          out(ui.warn(result.warning));
+          return 0;
+        }
+
+        out(ui.ok(`Initialized ${result.config.storageType} store at ${result.storePath}`));
+        return 0;
+      }
+
+      case 'push': {
+        out(ui.section(stepNumber, 'PUSH'));
+        const message = parsePushMessage(args);
+        const { engine, workspace } = loadProject(projectDir);
+        const result = engine.push(workspace.scan(), { message });
+
+        if (!result.created) {
+          out(ui.warn(result.reason));
+          return 0;
+        }
+
+        for (const line of ui.diffLines(result.diff)) {
+          out(line);
+        }
+        out(ui.info(result.snapshot.message));
+        out(ui.verifiedSummary(result.verifiedFiles, result.snapshot.id));
+        return 0;
+      }
+
+      case 'status': {
+        out(ui.section(stepNumber, 'STATUS'));
+        const { config, engine, workspace } = loadProject(projectDir);
+        const result = engine.status(workspace.scan());
+
+        out(
+          ui.info(
+            `store: ${config.storageType} (${describeStorageState(result.storageState)})`
+          )
+        );
+
+        if (result.storageState.state === 'changed-elsewhere') {
+          out(ui.warn(result.storageState.reason));
+        }
+
+        if (result.emptyFolder) {
+          out(ui.info('Project folder is empty (no trackable files).'));
+          return 0;
+        }
+
+        if (!result.hasChanges) {
+          out(ui.ok('Working folder is clean — no changes since last snapshot.'));
+          return 0;
+        }
+
+        for (const line of ui.diffLines(result.diff)) {
+          out(line);
+        }
+        return 0;
+      }
+
+      case 'history': {
+        out(ui.section(stepNumber, 'HISTORY'));
+        const { engine } = loadProject(projectDir);
+        const snapshots = engine.history();
+        out(ui.historyTable(snapshots));
+        return 0;
+      }
+
+      case 'diff': {
+        out(ui.section(stepNumber, 'DIFF'));
+        if (args.length < 1 || args.length > 2) {
+          throw new CommitXError(
+            'INVALID_COMMAND',
+            'Usage: diff <snapshot-id> [second-snapshot-id]'
+          );
+        }
+
+        const { engine, workspace } = loadProject(projectDir);
+        const result =
+          args.length === 2
+            ? engine.diffSnapshots(args[0], args[1])
+            : engine.diff(args[0], workspace.scan());
+
+        if (result.isEmpty) {
+          out(ui.info('No differences found.'));
+          return 0;
+        }
+
+        for (const line of ui.diffLines(result.diff)) {
+          out(line);
+        }
+        return 0;
+      }
+
+      case 'restore': {
+        out(ui.section(stepNumber, 'RESTORE'));
+        if (args.length !== 1) {
+          throw new CommitXError('INVALID_COMMAND', 'Usage: restore <snapshot-id>');
+        }
+
+        const { engine, workspace } = loadProject(projectDir);
+        const result = engine.restore(args[0], workspace);
+
+        out(ui.verifiedSummary(result.restoredCount, result.snapshot.id));
+        out(ui.ok(`Restored ${result.restoredCount} ${result.restoredCount === 1 ? 'file' : 'files'} from ${result.snapshot.id.slice(0, 7)}`));
+        return 0;
+      }
+
+      case 'run': {
+        out(ui.section(stepNumber, 'RUN'));
+        const detected = detectProject(projectDir);
+        if (!detected) {
+          throw new CommitXError(
+            'NO_PROJECT_TYPE',
+            'CommitX does not know how to run this folder (checked package.json start script, index.html, main.py).'
+          );
+        }
+
+        out(ui.info(`Detected: ${detected.rule}`));
+        out(ui.info(`Command:  ${detected.displayCommand}`));
+
+        const confirm = await ask('  Press Enter to run (or type "n" to cancel): ');
+        if (confirm === null) {
+          out(ui.warn('Run cancelled.'));
+          return 0;
+        }
+        const trimmed = confirm.trim().toLowerCase();
+        if (trimmed !== '' && trimmed !== 'y' && trimmed !== 'yes') {
+          out(ui.warn('Run cancelled.'));
+          return 0;
+        }
+
+        const runResult = await spawnRunner(detected);
+        if (!runResult.ok) {
+          const detail = runResult.error
+            ? `Failed to start "${detected.displayCommand}": ${runResult.error}`
+            : `Process exited with code ${runResult.code}.`;
+          errOut(ui.error(detail, 'RUN_FAILED'));
+          return runResult.code || 1;
+        }
+        return 0;
+      }
+
+      default: {
+        throw new CommitXError(
+          'INVALID_COMMAND',
+          `Unknown command "${cmd}". Type "help" to see available commands.`
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof CommitXError) {
+      errOut(ui.error(err.message, err.code));
+      return 1;
+    }
+    errOut(ui.error(err?.message || 'An unexpected error occurred.', 'INTERNAL_ERROR'));
+    return 1;
+  }
+}
+
+/**
+ * Interactive REPL loop opened when `commitx` is invoked with no subcommand.
+ */
+export async function startRepl(options = {}) {
+  const projectDir = path.resolve(options.projectDir ?? process.cwd());
+  const input = options.input ?? process.stdin;
+  const stdout = options.stdout ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const ui = options.ui ?? createUI({ isTTY: Boolean(stdout.isTTY), env: process.env });
+  const reader = createLineReader(input, stdout);
+
+  stdout.write(
+    `${ui.banner({ projectDir, storageLabel: getStorageLabel(projectDir) })}\n`
+  );
+  stdout.write(
+    `${ui.info('Commands: init, push, status, history, diff, restore, run, help, exit')}\n`
+  );
+
+  let step = 1;
+  try {
+    while (true) {
+      const rawLine = await reader.ask(ui.promptText());
+      if (rawLine === null) {
+        break;
+      }
+
+      const trimmed = rawLine.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+
+      let tokens;
+      try {
+        tokens = parseCommandLine(trimmed);
+      } catch (err) {
+        stderr.write(`${ui.error(err.message, err.code || 'INVALID_COMMAND')}\n`);
+        continue;
+      }
+
+      const [cmd, ...args] = tokens;
+      const lower = cmd.toLowerCase();
+      if (lower === 'exit' || lower === 'quit') {
+        stdout.write(`${ui.info('Session closed.')}\n`);
+        break;
+      }
+
+      await executeCommand(cmd, args, {
+        projectDir,
+        ui,
+        stdout,
+        stderr,
+        ask: reader.ask,
+        stepNumber: step,
+        spawnRunner: options.spawnRunner,
+      });
+      step += 1;
+    }
+  } finally {
+    reader.close();
+  }
+
+  return 0;
+}
+
+/**
+ * Top-level CLI entry point.
+ */
+export async function main(argv = process.argv.slice(2), options = {}) {
+  const projectDir = path.resolve(options.projectDir ?? process.cwd());
+  const input = options.input ?? process.stdin;
+  const stdout = options.stdout ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const ui = options.ui ?? createUI({ isTTY: Boolean(stdout.isTTY), env: process.env });
+
+  if (argv.length === 0) {
+    return startRepl({ projectDir, input, stdout, stderr, ui, spawnRunner: options.spawnRunner });
+  }
+
+  const [cmd, ...args] = argv;
+  const reader = createLineReader(input, stdout);
+  try {
+    const quietCommands = new Set(['--version', '-v', 'version', 'help', '--help', '-h']);
+    if (!quietCommands.has(cmd.toLowerCase())) {
+      stdout.write(`${ui.banner()}\n`);
+    }
+
+    return await executeCommand(cmd, args, {
+      projectDir,
+      ui,
+      stdout,
+      stderr,
+      ask: reader.ask,
+      stepNumber: 1,
+      spawnRunner: options.spawnRunner,
+    });
+  } finally {
+    reader.close();
+  }
+}
+
+function isDirectExecution() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return (
+      path.resolve(fs.realpathSync(process.argv[1])) ===
+      path.resolve(fs.realpathSync(fileURLToPath(import.meta.url)))
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Run only when invoked directly as the executable entry point
+if (isDirectExecution()) {
+  main().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err) => {
+      const ui = createUI();
+      process.stderr.write(`${ui.error(err?.message || 'Fatal CLI error.', 'FATAL')}\n`);
+      process.exitCode = 1;
+    }
+  );
+}
