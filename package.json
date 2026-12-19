@@ -1,0 +1,24 @@
+{
+  "name": "commitx",
+  "version": "1.0.0",
+  "description": "Zero-dependency local & Drive-folder version vault with SHA-256 verification and rule-based automation.",
+  "type": "module",
+  "main": "src/engine.js",
+  "bin": {
+    "commitx": "./cli.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "version-control",
+    "cli",
+    "sha256",
+    "content-addressed-storage",
+    "zero-dependencies"
+  ],
+  "license": "MIT"
+}
