@@ -70,14 +70,14 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
   2. **File browser & verified file viewer** (browse any historical snapshot; every file is re-checked against its SHA-256 hash before display)
   3. **Commit history** (newest first with `+added / ~modified / -removed` stats)
   4. **Commit diff page** (full SHA-256 ID, parent link, and unified line-by-line diffs)
-- **Web login:** First visit prompts you to create a username and password, hashed with `crypto.scryptSync` + per-user random salt and verified in constant time (`crypto.timingSafeEqual`). Sessions use `HttpOnly; SameSite=Strict` cookies.
+- **Web login:** First visit prompts you to create a username and password, hashed with `crypto.scryptSync` + per-user random salt and verified in constant time (`crypto.timingSafeEqual`). Sessions use `HttpOnly; SameSite=Strict` cookies, repeated wrong passwords trigger an HTTP `429` lockout with `Retry-After`, and `Cache-Control: no-store` plus DOM clearing prevents Back-button data leaks after logout.
 - **Responsive layout:** Adapts cleanly across desktop, tablet, and mobile viewports (`<= 900px`, `<= 640px`, `<= 420px`).
 
 ---
 
 ## Running the Test Suite
 
-One command runs all **81 tests** across 10 suites using Node's built-in test runner:
+One command runs all **86 tests** across 10 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -160,7 +160,7 @@ Every claim below is backed by an automated test in `test/` executed by `npm tes
 | --- | --- | --- | --- |
 | `init` | Run on a fresh folder (with storage folder & max size MB) | Store & config created with `maxSizeMb`, history empty | `test/storage.test.js`, `test/cli.test.js` |
 | `init` | Run twice on initialized folder | Existing snapshots kept untouched, warning shown | `test/storage.test.js`, `test/cli.test.js` |
-| `init` | Invalid size limit (`0`, `-5`, `"abc"`, `NaN`, `Infinity`) | Rejected with `INVALID_INPUT`, exit code 1 | `test/engine.test.js`, `test/cli.test.js` |
+| `init` | Invalid size limit (`0`, `-5`, `"abc"`, empty answer, `NaN`, `Infinity`) | Rejected with `INVALID_INPUT`, exit code 1 | `test/engine.test.js`, `test/cli.test.js` |
 | `push` | Run before `init` | Clear `NOT_INITIALIZED` error, non-zero exit code, no stack trace | `test/storage.test.js`, `test/cli.test.js` |
 | `push` | Projected store exceeds `maxSizeMb` (single or cumulative) | Refused with `STORAGE_SIZE_LIMIT` before writing any object/manifest; deduplicated bytes counted once | `test/engine.test.js`, `test/storage.test.js`, `test/cli.test.js` |
 | `push` | No changes since last snapshot | `"Nothing to push"`, no duplicate snapshot | `test/engine.test.js`, `test/cli.test.js` |
@@ -188,10 +188,11 @@ Every claim below is backed by an automated test in `test/` executed by `npm tes
 | `run` | No known project type (or directories named `package.json`/`index.html`/`main.py`) | Stops with `NO_PROJECT_TYPE` listing every checked file, exit code 1 | `test/rules.test.js`, `test/cli.test.js` |
 | `run` | Broken JSON or missing `scripts.start` in `package.json` | Falls through safely to next stack rule | `test/rules.test.js` |
 | `run` | Folder names with spaces or quotes | Command arguments kept strictly separate with `shell: false` | `test/rules.test.js`, `test/cli.test.js` |
-| `auth` | Password hashing, weak password/bad username, wrong login, duplicate setup, session TTL & logout | Uses `crypto.scryptSync` + unique salt + `timingSafeEqual`; issues `HttpOnly; SameSite=Strict` cookies; rejects bad creds (401) and duplicate setup (409) | `test/auth.test.js`, `test/web.test.js` |
-| `web` | Localhost binding (`127.0.0.1`), zero external URLs, strict CSP, static traversal, read-only enforcement | Bound strictly to `127.0.0.1`; zero `http(s)://` links in assets; `404` on traversal; `405 READ_ONLY` on writes; `401` when logged out | `test/web.test.js`, `test/cli.test.js` |
-| `web` | Repositories list, file browser, historical ref viewer, commits, unified line diffs, corrupted object on disk | All pages verified end-to-end; binary & `../` path handled safely; corrupted objects refused with `422 CORRUPTED_OBJECT`; responsive CSS media queries verified | `test/web.test.js` |
-| `ui` / `cli` | `NO_COLOR`, piped output, unknown commands, unclosed quotes | Zero ANSI codes when disabled; clean errors, exit code 1, zero raw stack traces | `test/ui.test.js`, `test/cli.test.js` |
+| `run` | Crashing project on start (`process.exit(7)`) with open stdin | Prints exit code cleanly without hanging or raw stack trace | `test/cli.test.js` |
+| `auth` | Password hashing, weak password/bad username, wrong login, 10 rapid wrong passwords, duplicate setup, session TTL & logout | Uses `crypto.scryptSync` + unique salt + `timingSafeEqual`; `HttpOnly; SameSite=Strict` cookies; locks with `429 AUTH_LOCKED` + `Retry-After`; rejects duplicate setup (`409`) | `test/auth.test.js`, `test/web.test.js` |
+| `web` | Localhost binding (`127.0.0.1`), zero external URLs, strict CSP, static traversal, made-up URLs, logout Back-button safety, read-only enforcement | Bound strictly to `127.0.0.1`; zero `http(s)://` links; HTML 404 page on unknown routes; `Cache-Control: no-store`; `405 READ_ONLY` on writes; `401` when logged out | `test/web.test.js`, `test/cli.test.js` |
+| `web` | Empty repo, 105-snapshot performance, file browser, historical ref viewer, commits, unified line diffs, corrupted object on disk | Empty repo friendly state; 105-commit reload fast; binary & `../` rejected; corrupted objects refused with `422 CORRUPTED_OBJECT`; responsive CSS media queries verified | `test/web.test.js` |
+| `ui` / `cli` | `NO_COLOR`, piped output, unknown command (`commitx banana`), unclosed quotes | Zero ANSI codes when disabled; unknown command prints help text + exit code 1; zero raw stack traces | `test/ui.test.js`, `test/cli.test.js` |
 
 ---
 

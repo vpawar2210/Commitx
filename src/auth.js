@@ -127,8 +127,12 @@ export class AuthStore {
   constructor(options = {}) {
     this.authFilePath = path.resolve(options.authFilePath ?? getDefaultAuthPath());
     this.ttlSeconds = options.ttlSeconds ?? DEFAULT_TTL_SECONDS;
+    this.maxFailedAttempts = options.maxFailedAttempts ?? 5;
+    this.lockoutMs = options.lockoutMs ?? 60_000;
     this.now = options.now ?? (() => Date.now());
     this._sessions = new Map();
+    this._failedAttempts = 0;
+    this._lockedUntil = 0;
   }
 
   _readRecord() {
@@ -205,6 +209,20 @@ export class AuthStore {
   }
 
   login(rawUsername, rawPassword) {
+    const nowMs = this.now();
+    if (this._lockedUntil > nowMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((this._lockedUntil - nowMs) / 1000));
+      throw new CommitXError(
+        'AUTH_LOCKED',
+        `Too many failed login attempts. Try again in ${retryAfterSeconds} seconds.`,
+        { retryAfterSeconds }
+      );
+    }
+    if (this._lockedUntil !== 0 && nowMs >= this._lockedUntil) {
+      this._failedAttempts = 0;
+      this._lockedUntil = 0;
+    }
+
     const record = this._readRecord();
     if (!record) {
       throw new CommitXError(
@@ -226,9 +244,15 @@ export class AuthStore {
       );
 
     if (!passwordOk || !userOk) {
+      this._failedAttempts += 1;
+      if (this._failedAttempts >= this.maxFailedAttempts) {
+        this._lockedUntil = nowMs + this.lockoutMs;
+      }
       throw new CommitXError('UNAUTHORIZED', 'Invalid username or password.');
     }
 
+    this._failedAttempts = 0;
+    this._lockedUntil = 0;
     return this.createSession(record.username);
   }
 

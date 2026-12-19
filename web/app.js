@@ -174,7 +174,24 @@ function applyStatePill(node, storageType, storageState) {
 
 // ---- Auth UI ----
 
+function clearRenderedData() {
+  state.repos = [];
+  state.activeRepoId = null;
+  state.activeRef = null;
+  state.activeDir = '';
+  el.breadcrumbs.replaceChildren();
+  el.repoList.replaceChildren();
+  el.fileTreeList.replaceChildren();
+  el.viewerBody.replaceChildren();
+  el.commitHistoryList.replaceChildren();
+  el.diffFilesContainer.replaceChildren();
+  el.diffStatsBar.replaceChildren();
+  el.refSelect.replaceChildren();
+  el.dirBreadcrumbs.replaceChildren();
+}
+
 function renderAuthGate() {
+  clearRenderedData();
   el.appShell.classList.add('hidden');
   el.authScreen.classList.remove('hidden');
   showAuthError('');
@@ -240,6 +257,7 @@ el.logoutBtn.addEventListener('click', async () => {
   state.auth.authenticated = false;
   state.auth.username = null;
   renderAuthGate();
+  window.history.replaceState(null, '', '#/login');
 });
 
 // ---- Routing ----
@@ -266,6 +284,7 @@ function showView(viewName) {
 
 async function route() {
   if (!state.auth.authenticated) {
+    renderAuthGate();
     return;
   }
   showPageAlert(null, '');
@@ -941,13 +960,19 @@ function enterApp() {
   el.authScreen.classList.add('hidden');
   el.appShell.classList.remove('hidden');
   el.navUser.textContent = `@${state.auth.username || 'user'}`;
-  if (!window.location.hash) {
+  if (!window.location.hash || window.location.hash === '#/login') {
     window.location.hash = '#/repos';
   }
   route();
 }
 
 window.addEventListener('hashchange', route);
+window.addEventListener('popstate', route);
+window.addEventListener('pageshow', (evt) => {
+  if (evt.persisted || !state.auth.authenticated) {
+    boot();
+  }
+});
 
 async function boot() {
   try {

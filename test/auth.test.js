@@ -123,4 +123,37 @@ describe('Web Auth (scryptSync hashing & HttpOnly SameSite=Strict sessions)', ()
     clock += 61_000;
     assert.equal(store.validateSession(s2.token), null);
   });
+
+  it('locks login after repeated wrong passwords and unlocks after lockout window', () => {
+    const dir = makeTempDir();
+    let clock = 5_000_000;
+    const store = new AuthStore({
+      authFilePath: path.join(dir, 'web-auth.json'),
+      maxFailedAttempts: 5,
+      lockoutMs: 60_000,
+      now: () => clock,
+    });
+
+    store.setup('alice', 'correct-pass');
+
+    for (let i = 0; i < 5; i += 1) {
+      assert.throws(
+        () => store.login('alice', 'wrong-pass'),
+        (err) => err instanceof CommitXError && err.code === 'UNAUTHORIZED'
+      );
+    }
+
+    // Attempts 6..10 are locked out immediately (even with the right password during lockout)
+    for (let i = 0; i < 5; i += 1) {
+      assert.throws(
+        () => store.login('alice', 'correct-pass'),
+        (err) => err instanceof CommitXError && err.code === 'AUTH_LOCKED'
+      );
+    }
+
+    // After lockout window expires, valid login succeeds again
+    clock += 61_000;
+    const session = store.login('alice', 'correct-pass');
+    assert.equal(session.username, 'alice');
+  });
 });

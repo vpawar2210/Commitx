@@ -138,16 +138,64 @@ function createLineReader(input, output) {
     });
   }
 
+  function pause() {
+    rl.pause();
+  }
+
+  function resume() {
+    if (!closed) {
+      rl.resume();
+    }
+  }
+
   function close() {
     rl.close();
   }
 
-  return { ask, close };
+  return { ask, pause, resume, close };
+}
+
+/**
+ * Lazy line reader for one-shot commands so commands that do not prompt
+ * (such as `run`, `push`, `status`) never attach readline to process.stdin.
+ */
+function createLazyLineReader(input, output) {
+  let inner = null;
+  return {
+    ask(promptStr = '') {
+      if (!inner) {
+        inner = createLineReader(input, output);
+      }
+      return inner.ask(promptStr);
+    },
+    pause() {
+      if (inner) inner.pause();
+    },
+    resume() {
+      if (inner) inner.resume();
+    },
+    close() {
+      if (inner) inner.close();
+    },
+  };
 }
 
 function spawnProjectCommand(detected) {
   return new Promise((resolve) => {
     let child;
+    let interrupted = false;
+
+    const onSigInt = () => {
+      interrupted = true;
+      if (child && !child.killed) {
+        try {
+          child.kill('SIGINT');
+        } catch {
+          // ignore if already exiting
+        }
+      }
+    };
+
     try {
       // Security: always pass separate argument array with shell: false
       child = spawn(detected.command, detected.args, {
@@ -156,17 +204,28 @@ function spawnProjectCommand(detected) {
         shell: false,
       });
     } catch (err) {
-      resolve({ ok: false, code: 1, error: err.message });
+      resolve({ ok: false, code: 1, interrupted: false, error: err.message });
       return;
     }
 
+    process.on('SIGINT', onSigInt);
+
+    const finish = (result) => {
+      process.off('SIGINT', onSigInt);
+      resolve(result);
+    };
+
     child.on('error', (err) => {
-      resolve({ ok: false, code: 1, error: err.message });
+      finish({ ok: false, code: 1, interrupted, error: err.message });
     });
 
-    child.on('close', (exitCode) => {
+    child.on('close', (exitCode, signal) => {
+      if (interrupted || signal === 'SIGINT') {
+        finish({ ok: true, code: 130, interrupted: true, error: null });
+        return;
+      }
       const code = typeof exitCode === 'number' ? exitCode : 0;
-      resolve({ ok: code === 0, code, error: null });
+      finish({ ok: code === 0, code, interrupted: false, error: null });
     });
   });
 }
@@ -202,13 +261,27 @@ function parseInitArgs(args) {
       if (i + 1 >= args.length) {
         throw new CommitXError('INVALID_COMMAND', 'Usage: init ... --max-size <MB>');
       }
-      maxSizeMb = validateMaxSizeMb(args[i + 1]);
+      const rawLimit = args[i + 1];
+      if (typeof rawLimit !== 'string' || rawLimit.trim().length === 0) {
+        throw new CommitXError(
+          'INVALID_INPUT',
+          'Maximum storage size must be a positive number in MB (cannot be empty).'
+        );
+      }
+      maxSizeMb = validateMaxSizeMb(rawLimit);
       i += 1;
       continue;
     }
 
     if (lower.startsWith('--max-size=')) {
-      maxSizeMb = validateMaxSizeMb(arg.slice('--max-size='.length));
+      const rawLimit = arg.slice('--max-size='.length);
+      if (rawLimit.trim().length === 0) {
+        throw new CommitXError(
+          'INVALID_INPUT',
+          'Maximum storage size must be a positive number in MB (cannot be empty).'
+        );
+      }
+      maxSizeMb = validateMaxSizeMb(rawLimit);
       continue;
     }
 
@@ -351,10 +424,14 @@ export async function executeCommand(cmd, args, ctx) {
             storePath = localAnswer && localAnswer.trim().length > 0 ? localAnswer.trim() : null;
           }
 
-          const sizeAnswer = await ask('  Maximum storage size in MB (Enter for unlimited): ');
-          if (sizeAnswer !== null && sizeAnswer.trim().length > 0) {
-            maxSizeMb = validateMaxSizeMb(sizeAnswer.trim());
+          const sizeAnswer = await ask('  Maximum storage size in MB (e.g. 50): ');
+          if (sizeAnswer === null || sizeAnswer.trim().length === 0) {
+            throw new CommitXError(
+              'INVALID_INPUT',
+              'Maximum storage size in MB is required (enter a positive number, e.g. 50).'
+            );
           }
+          maxSizeMb = validateMaxSizeMb(sizeAnswer.trim());
         }
 
         const result = initProject(projectDir, { storageType, storePath, maxSizeMb });
@@ -493,7 +570,21 @@ export async function executeCommand(cmd, args, ctx) {
           if (steps.length > 1) {
             out(ui.info(`Running:  ${step.displayCommand}`));
           }
-          const runResult = await spawnRunner(step);
+          if (typeof ctx.beforeChild === 'function') {
+            ctx.beforeChild();
+          }
+          let runResult;
+          try {
+            runResult = await spawnRunner(step);
+          } finally {
+            if (typeof ctx.afterChild === 'function') {
+              ctx.afterChild();
+            }
+          }
+          if (runResult.interrupted) {
+            out(ui.warn('Process stopped (Ctrl+C).'));
+            return 0;
+          }
           if (!runResult.ok) {
             const detail = runResult.error
               ? `Failed to start "${step.displayCommand}": ${runResult.error}`
@@ -549,10 +640,15 @@ export async function executeCommand(cmd, args, ctx) {
       }
 
       default: {
-        throw new CommitXError(
-          'INVALID_COMMAND',
-          `Unknown command "${cmd}". Type "help" to see available commands.`
+        errOut(
+          ui.error(
+            `Unknown command "${cmd}". See available commands below:`,
+            'INVALID_COMMAND'
+          )
         );
+        out(ui.section(stepNumber, 'COMMANDS'));
+        out(ui.helpText());
+        return 1;
       }
     }
   } catch (err) {
@@ -617,6 +713,8 @@ export async function startRepl(options = {}) {
         stdout,
         stderr,
         ask: reader.ask,
+        beforeChild: reader.pause,
+        afterChild: reader.resume,
         stepNumber: step,
         spawnRunner: options.spawnRunner,
       });
@@ -644,7 +742,7 @@ export async function main(argv = process.argv.slice(2), options = {}) {
   }
 
   const [cmd, ...args] = argv;
-  const reader = createLineReader(input, stdout);
+  const reader = createLazyLineReader(input, stdout);
   try {
     const quietCommands = new Set(['--version', '-v', 'version', 'help', '--help', '-h']);
     if (!quietCommands.has(cmd.toLowerCase())) {
@@ -657,6 +755,8 @@ export async function main(argv = process.argv.slice(2), options = {}) {
       stdout,
       stderr,
       ask: reader.ask,
+      beforeChild: reader.pause,
+      afterChild: reader.resume,
       stepNumber: 1,
       spawnRunner: options.spawnRunner,
     });

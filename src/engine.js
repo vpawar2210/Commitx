@@ -320,8 +320,8 @@ export class CommitXEngine {
   /**
    * Computes current store byte usage using only the 6-method storage adapter.
    */
-  calculateStoreUsage() {
-    const snapshots = this.storage.listSnapshots();
+  calculateStoreUsage(preloadedSnapshots = null) {
+    const snapshots = preloadedSnapshots ?? this.storage.listSnapshots();
     const seenHashes = new Set();
     let objectBytes = 0;
     let snapshotBytes = 0;

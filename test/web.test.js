@@ -283,4 +283,98 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     assert.equal(diff.hunks[0].lines.some((l) => l.type === 'add' && l.text === 'b-edited'), true);
     assert.equal(diff.hunks[0].lines.some((l) => l.type === 'add' && l.text === 'd'), true);
   });
+
+  it('serves a styled offline HTML 404 page on made-up URLs and rejects ../../ API paths', async () => {
+    const dir = makeTempDir();
+    const { url } = await startIsolatedServer(dir);
+
+    const notFound = await fetch(`${url}/this-page-does-not-exist`);
+    assert.equal(notFound.status, 404);
+    assert.match(notFound.headers.get('content-type'), /text\/html/);
+    assert.match(notFound.headers.get('content-security-policy'), /default-src 'self'/);
+    const html = await notFound.text();
+    assert.match(html, /404/);
+
+    // Index page sends no-store so browser Back button after logout cannot serve cached pages
+    const rootRes = await fetch(`${url}/`);
+    assert.match(rootRes.headers.get('cache-control'), /no-store/);
+
+    // Hostile ../../ path on /api/file is rejected
+    const badApi = await fetch(`${url}/api/file?path=../../package.json`);
+    assert.equal(badApi.status >= 400 && badApi.status < 500, true);
+  });
+
+  it('locks login with HTTP 429 and Retry-After after 10 rapid wrong passwords', async () => {
+    const dir = makeTempDir();
+    const { url } = await startIsolatedServer(dir);
+
+    await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'good-password' }),
+    });
+
+    const statuses = [];
+    let lastRetryAfter = null;
+    for (let i = 0; i < 10; i += 1) {
+      const res = await fetch(`${url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: `wrong-${i}` }),
+      });
+      statuses.push(res.status);
+      if (res.status === 429) {
+        lastRetryAfter = res.headers.get('retry-after');
+      }
+    }
+
+    assert.equal(statuses.includes(401), true);
+    assert.equal(statuses.includes(429), true);
+    assert.ok(Number(lastRetryAfter) > 0);
+  });
+
+  it('handles an empty repository cleanly and loads 100+ snapshots fast', async () => {
+    const emptyDir = makeTempDir('commitx-empty-web-');
+    initProject(emptyDir, { storageType: 'local', register: false });
+
+    const heavyDir = makeTempDir('commitx-100-web-');
+    initProject(heavyDir, { storageType: 'local', register: false });
+
+    for (let i = 1; i <= 105; i += 1) {
+      fs.writeFileSync(path.join(heavyDir, 'counter.txt'), `iteration ${i}\n`);
+      const loaded = loadProject(heavyDir);
+      loaded.engine.push(loaded.workspace.scan(), { message: `Commit #${i}` });
+    }
+
+    const { url } = await startIsolatedServer(emptyDir, { repoDirs: [emptyDir, heavyDir] });
+    const setupRes = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bench', password: 'bench-password' }),
+    });
+    const cookie = extractCookiePair(setupRes.headers.get('set-cookie'));
+    const headers = { Cookie: cookie };
+
+    const t0 = Date.now();
+    const { repos } = await (await fetch(`${url}/api/repos`, { headers })).json();
+    assert.equal(repos.length, 2);
+
+    const emptyRepo = repos.find((r) => r.commitCount === 0);
+    const heavyRepo = repos.find((r) => r.commitCount === 105);
+    assert.ok(emptyRepo);
+    assert.ok(heavyRepo);
+
+    const emptyDetail = await (await fetch(`${url}/api/repos/${emptyRepo.id}`, { headers })).json();
+    assert.equal(emptyDetail.activeCommit, null);
+    assert.deepEqual(emptyDetail.tree.entries, []);
+
+    const heavyCommits = await (
+      await fetch(`${url}/api/repos/${heavyRepo.id}/commits`, { headers })
+    ).json();
+    assert.equal(heavyCommits.commits.length, 105);
+    assert.equal(heavyCommits.commits[0].message, 'Commit #105');
+
+    const elapsedMs = Date.now() - t0;
+    assert.equal(elapsedMs < 2000, true, `Expected 105-commit web load < 2000ms, took ${elapsedMs}ms`);
+  });
 });

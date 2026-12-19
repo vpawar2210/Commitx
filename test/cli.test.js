@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { parseCommandLine } from '../cli.js';
@@ -282,12 +282,76 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.match(overPush.stderr, /STORAGE_SIZE_LIMIT/);
     assertNoStackTrace(overPush.stderr);
 
-    // Direct CLI --max-size validation rejects invalid values
-    const dir2 = makeTempDir();
-    const badLimit = runCli(['init', '--local', '--max-size', '-5'], { cwd: dir2 });
-    assert.equal(badLimit.status, 1);
-    assert.match(badLimit.stderr, /INVALID_INPUT/);
-    assertNoStackTrace(badLimit.stderr);
+    // Direct CLI --max-size validation rejects invalid values (0, -5, abc, empty)
+    for (const badVal of ['0', '-5', 'abc', '']) {
+      const badDir = makeTempDir();
+      const badLimit = runCli(['init', '--local', '--max-size', badVal], { cwd: badDir });
+      assert.equal(badLimit.status, 1, `Expected exit 1 for --max-size "${badVal}"`);
+      assert.match(badLimit.stderr, /INVALID_INPUT/);
+      assertNoStackTrace(badLimit.stderr);
+    }
+
+    // Interactive init also rejects 0, -5, abc, and empty answer for size limit
+    for (const badInput of ['0', '-5', 'abc', '']) {
+      const iDir = makeTempDir();
+      const res = runCli(['init'], { cwd: iDir, input: `local\n\n${badInput}\n` });
+      assert.equal(res.status, 1, `Expected exit 1 for interactive limit "${badInput}"`);
+      assert.match(res.stderr, /INVALID_INPUT/);
+      assertNoStackTrace(res.stderr);
+    }
+
+    // Unwritable / non-directory storage path gives clear error
+    const blockDir = makeTempDir();
+    fs.writeFileSync(path.join(blockDir, 'not-a-dir.txt'), 'file');
+    const unwritable = runCli(
+      ['init', '--drive', path.join(blockDir, 'not-a-dir.txt', 'store'), '--max-size', '10'],
+      { cwd: blockDir }
+    );
+    assert.equal(unwritable.status, 1);
+    assert.match(unwritable.stderr, /STORAGE_MISSING|STORAGE_IO_ERROR/);
+    assertNoStackTrace(unwritable.stderr);
+  });
+
+  it('runs a crashing project without hanging on open stdin and reports its exit code cleanly', async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'crash-app', scripts: { start: 'node -e "process.exit(7)"' } })
+    );
+
+    const commitxHome = makeTempDir('commitx-home-');
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI_PATH, 'run'], {
+        cwd: dir,
+        env: { ...process.env, COMMITX_HOME: commitxHome },
+        // Keep stdin open as a pipe (mimicking a real terminal where stdin is NOT at EOF)
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => {
+        stdout += d.toString();
+      });
+      child.stderr.on('data', (d) => {
+        stderr += d.toString();
+      });
+
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('commitx run hung when stdin stayed open'));
+      }, 10000);
+
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(result.code, 7);
+    assert.match(result.stdout, /npm start/);
+    assert.match(result.stderr, /exited with code 7/i);
+    assertNoStackTrace(result.stderr);
   });
 
   it('starts commitx web bound to 127.0.0.1 only and shuts down cleanly', () => {
@@ -312,7 +376,7 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
       'init',
       'local',
       '',
-      '',
+      '50',
       'push',
       'status',
       'history',
@@ -337,9 +401,17 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assertNoStackTrace(res.stderr);
   });
 
-  it('rejects unknown commands and missing arguments cleanly with exit code 1', () => {
+  it('rejects unknown commands with help text and exit code 1, and rejects missing arguments', () => {
     const dir = makeTempDir();
-    for (const args of [['bogus'], ['diff'], ['restore'], ['push', '-m'], ['init', 'drive']]) {
+    const banana = runCli(['banana'], { cwd: dir });
+    assert.equal(banana.status, 1);
+    assert.match(banana.stderr, /INVALID_COMMAND/);
+    assert.match(banana.stdout, /COMMANDS/);
+    assert.match(banana.stdout, /init/);
+    assert.match(banana.stdout, /restore <id>/);
+    assertNoStackTrace(banana.stderr);
+
+    for (const args of [['diff'], ['restore'], ['push', '-m'], ['init', 'drive']]) {
       const res = runCli(args, { cwd: dir });
       assert.equal(res.status, 1, `Expected exit 1 for ${args.join(' ')}`);
       assert.match(res.stderr, /INVALID_COMMAND/);

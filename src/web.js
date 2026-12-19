@@ -89,6 +89,8 @@ function mapErrorStatus(code) {
     case 'MISSING_OBJECT':
     case 'INVALID_CONFIG':
       return 422;
+    case 'AUTH_LOCKED':
+      return 429;
     default:
       return 500;
   }
@@ -96,11 +98,20 @@ function mapErrorStatus(code) {
 
 function sendError(res, err) {
   if (err instanceof CommitXError) {
-    sendJson(res, mapErrorStatus(err.code), {
-      ok: false,
-      code: err.code,
-      error: err.message,
-    });
+    const extraHeaders = {};
+    if (err.code === 'AUTH_LOCKED') {
+      extraHeaders['Retry-After'] = String(err.details?.retryAfterSeconds || 60);
+    }
+    sendJson(
+      res,
+      mapErrorStatus(err.code),
+      {
+        ok: false,
+        code: err.code,
+        error: err.message,
+      },
+      extraHeaders
+    );
     return;
   }
   sendJson(res, 500, {
@@ -108,6 +119,39 @@ function sendError(res, err) {
     code: 'INTERNAL_ERROR',
     error: err?.message || 'Unexpected server error.',
   });
+}
+
+function sendHtml404(res, pathname) {
+  const safePath = String(pathname || '/')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>404 // COMMITX Vault</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="auth-screen">
+    <div class="auth-card">
+      <h1 class="brand-title">404 <span class="slash">//</span> <span class="cyan">NOT FOUND</span></h1>
+      <p class="muted auth-desc">No CommitX page exists at <code class="mono">${safePath}</code>.</p>
+      <a class="btn btn-primary btn-full" href="/">RETURN TO COMMITX VAULT</a>
+    </div>
+  </div>
+</body>
+</html>
+`;
+  res.writeHead(404, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+    Pragma: 'no-cache',
+  });
+  res.end(html);
 }
 
 function readJsonBody(req) {
@@ -400,7 +444,7 @@ function summarizeRepository(repoMeta) {
     }
 
     const history = engine.history();
-    const usage = engine.calculateStoreUsage();
+    const usage = engine.calculateStoreUsage(history);
     const latest = history[0] ?? null;
 
     return {
@@ -565,10 +609,16 @@ export function createWebServer(options = {}) {
         const asset = STATIC_ROUTES[pathname];
         const filePath = path.join(WEB_ROOT, asset.file);
         const content = fs.readFileSync(filePath);
+        const cacheControl =
+          asset.file === 'index.html'
+            ? 'no-store, no-cache, must-revalidate, private'
+            : 'no-cache';
+        const extra = asset.file === 'index.html' ? { Pragma: 'no-cache' } : {};
         res.writeHead(200, {
           ...SECURITY_HEADERS,
           'Content-Type': asset.contentType,
-          'Cache-Control': 'no-cache',
+          'Cache-Control': cacheControl,
+          ...extra,
         });
         res.end(content);
         return;
@@ -664,7 +714,7 @@ export function createWebServer(options = {}) {
           }
 
           const history = engine.history();
-          const usage = engine.calculateStoreUsage();
+          const usage = engine.calculateStoreUsage(history);
           const refParam = urlObj.searchParams.get('ref');
           const dirParam = urlObj.searchParams.get('dir') || '';
 
@@ -890,7 +940,11 @@ export function createWebServer(options = {}) {
         }
       }
 
-      sendJson(res, 404, { ok: false, code: 'NOT_FOUND', error: `Route not found: ${pathname}` });
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 404, { ok: false, code: 'NOT_FOUND', error: `Route not found: ${pathname}` });
+        return;
+      }
+      sendHtml404(res, pathname);
     } catch (err) {
       sendError(res, err);
     }
