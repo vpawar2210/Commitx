@@ -354,6 +354,54 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assertNoStackTrace(result.stderr);
   });
 
+  it('installs missing local node_modules then starts a Node project automatically on run', () => {
+    const dir = makeTempDir();
+    const depDir = path.join(dir, 'local-dep');
+    fs.mkdirSync(depDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(depDir, 'package.json'),
+      JSON.stringify({ name: 'local-dep', version: '1.0.0', main: 'index.js' })
+    );
+    fs.writeFileSync(path.join(depDir, 'index.js'), 'module.exports = "LOCAL_DEP_OK";\n');
+
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'needs-install-demo',
+        scripts: { start: 'node index.js' },
+        dependencies: { 'local-dep': 'file:./local-dep' },
+      })
+    );
+    fs.writeFileSync(
+      path.join(dir, 'index.js'),
+      'console.log(require("local-dep"));\n'
+    );
+
+    assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false);
+    const res = runCli(['run'], { cwd: dir });
+    assert.equal(res.status, 0, `stderr:\n${res.stderr}`);
+    assert.match(res.stdout, /npm install/);
+    assert.match(res.stdout, /npm start/);
+    assert.match(res.stdout, /LOCAL_DEP_OK/);
+    assert.equal(fs.existsSync(path.join(dir, 'node_modules', 'local-dep')), true);
+  });
+
+  it('executes a Python main.py project automatically on run when python is installed', (t) => {
+    const pyCheck = spawnSync('python', ['--version'], { encoding: 'utf8' });
+    if (pyCheck.status !== 0) {
+      t.skip('python executable is not installed on this machine');
+      return;
+    }
+
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'main.py'), 'print("COMMITX_PYTHON_RUN_OK")\n');
+
+    const res = runCli(['run'], { cwd: dir });
+    assert.equal(res.status, 0, `stderr:\n${res.stderr}`);
+    assert.match(res.stdout, /python main\.py/);
+    assert.match(res.stdout, /COMMITX_PYTHON_RUN_OK/);
+  });
+
   it('starts commitx web bound to 127.0.0.1 only and shuts down cleanly', () => {
     const dir = makeTempDir();
     assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);

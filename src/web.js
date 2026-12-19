@@ -1012,7 +1012,7 @@ if (isDirectExecution()) {
   }
 
   startWebServer({ projectDir, port }).then(
-    ({ url }) => {
+    ({ server, url }) => {
       process.stdout.write(`  COMMITX // offline read-only web vault\n`);
       process.stdout.write(`  dir   ${path.resolve(projectDir)}\n`);
       process.stdout.write(`  url   ${url} (127.0.0.1 only)\n`);
@@ -1020,6 +1020,17 @@ if (isDirectExecution()) {
       if (shouldOpen) {
         openInBrowser(url);
       }
+      const shutdown = () => {
+        if (typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections();
+        }
+        server.close(() => {
+          process.stdout.write('  Web server stopped.\n');
+          process.exit(0);
+        });
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
     },
     (err) => {
       process.stderr.write(`  ERR Failed to start CommitX web UI: ${err.message}\n`);

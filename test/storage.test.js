@@ -361,4 +361,35 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
       (err) => err instanceof CommitXError && err.code === 'INVALID_CONFIG'
     );
   });
+
+  it('leaves zero objects, snapshots, or temp files when first push exceeds maxSizeMb, and allows deduplicated re-push within limit', () => {
+    const projectDir = makeTempDir();
+    initProject(projectDir, { storageType: 'local', maxSizeMb: 0.5, register: false });
+
+    // First push larger than limit -> refused with zero artifacts left on disk
+    fs.writeFileSync(path.join(projectDir, 'too-big.bin'), crypto.randomBytes(600 * 1024));
+    const loaded1 = loadProject(projectDir);
+    assert.throws(
+      () => loaded1.engine.push(loaded1.workspace.scan()),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
+    );
+
+    const storeRoot = path.join(projectDir, '.commitx');
+    assert.deepEqual(fs.readdirSync(path.join(storeRoot, 'objects')), []);
+    assert.deepEqual(fs.readdirSync(path.join(storeRoot, 'snapshots')), []);
+    const allStoreNames = fs.readdirSync(storeRoot, { recursive: true }).map(String);
+    assert.equal(allStoreNames.some((n) => n.includes('.tmp-')), false);
+
+    // Push 350 KB within 0.5 MB limit, then add a duplicate 350 KB copy -> succeeds via deduplication
+    fs.rmSync(path.join(projectDir, 'too-big.bin'));
+    const payload = crypto.randomBytes(350 * 1024);
+    fs.writeFileSync(path.join(projectDir, 'copy1.bin'), payload);
+    const loaded2 = loadProject(projectDir);
+    assert.equal(loaded2.engine.push(loaded2.workspace.scan()).created, true);
+
+    fs.writeFileSync(path.join(projectDir, 'copy2.bin'), payload);
+    const loaded3 = loadProject(projectDir);
+    assert.equal(loaded3.engine.push(loaded3.workspace.scan()).created, true);
+    assert.equal(loaded3.engine.history().length, 2);
+  });
 });

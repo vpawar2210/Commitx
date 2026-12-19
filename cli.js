@@ -111,6 +111,16 @@ function createLineReader(input, output) {
     }
   });
 
+  rl.on('SIGINT', () => {
+    closed = true;
+    if (waiter) {
+      const resolve = waiter;
+      waiter = null;
+      resolve(null);
+    }
+    rl.close();
+  });
+
   rl.on('close', () => {
     closed = true;
     if (waiter) {
@@ -626,14 +636,20 @@ export async function executeCommand(cmd, args, ctx) {
         out(ui.info('Press Enter (or Ctrl+C) to stop the local web server.'));
 
         await new Promise((resolve) => {
-          const onSigInt = () => {
+          let finished = false;
+          const stopServer = () => {
+            if (finished) {
+              return;
+            }
+            finished = true;
+            process.off('SIGINT', stopServer);
+            if (typeof server.closeAllConnections === 'function') {
+              server.closeAllConnections();
+            }
             server.close(() => resolve());
           };
-          process.once('SIGINT', onSigInt);
-          ask('').then(() => {
-            process.off('SIGINT', onSigInt);
-            server.close(() => resolve());
-          });
+          process.once('SIGINT', stopServer);
+          ask('').then(stopServer);
         });
         out(ui.info('Web server stopped.'));
         return 0;

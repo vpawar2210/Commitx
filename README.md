@@ -70,14 +70,14 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
   2. **File browser & verified file viewer** (browse any historical snapshot; every file is re-checked against its SHA-256 hash before display)
   3. **Commit history** (newest first with `+added / ~modified / -removed` stats)
   4. **Commit diff page** (full SHA-256 ID, parent link, and unified line-by-line diffs)
-- **Web login:** First visit prompts you to create a username and password, hashed with `crypto.scryptSync` + per-user random salt and verified in constant time (`crypto.timingSafeEqual`). Sessions use `HttpOnly; SameSite=Strict` cookies, repeated wrong passwords trigger an HTTP `429` lockout with `Retry-After`, and `Cache-Control: no-store` plus DOM clearing prevents Back-button data leaks after logout.
-- **Responsive layout:** Adapts cleanly across desktop, tablet, and mobile viewports (`<= 900px`, `<= 640px`, `<= 420px`).
+- **Web login:** First visit prompts you to create a username and password, hashed with `crypto.scryptSync` + per-user random salt and verified in constant time (`crypto.timingSafeEqual`). Sessions use `HttpOnly; SameSite=Strict` cookies. After **5 consecutive failed logins**, login locks for **60 seconds** (`HTTP 429` + `Retry-After`). `Cache-Control: no-store` plus DOM clearing on logout prevents Back-button data leaks.
+- **Responsive layout:** Adapts across desktop, tablet, and mobile viewports (`<= 900px`, `<= 640px`, `<= 420px`).
 
 ---
 
 ## Running the Test Suite
 
-One command runs all **86 tests** across 10 suites using Node's built-in test runner:
+One command runs all **91 tests** across 10 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -91,7 +91,7 @@ npm test
 
 | Command | What it does | Refuses or warns when |
 | --- | --- | --- |
-| `init` | Asks for storage type (`local` or `drive`), folder path, and maximum size in MB; creates store and `.commitx/config.json` | Store already exists (existing snapshots are never wiped), or invalid size limit |
+| `init` | Asks for storage type (`local` or `drive`), folder path, and maximum size in MB; creates store and `.commitx/config.json` | Store already exists (existing snapshots are never wiped), or size limit is empty/zero/negative/non-numeric |
 | `push [msg]` | Finds changed files, checks size limit, writes a rule-based (or custom) message, saves and verifies a snapshot | Not initialized, store missing/changed elsewhere, projected store exceeds max MB limit, nothing changed, or empty folder |
 | `status` | Shows storage state and lists added, modified, and removed files since the latest snapshot | Not initialized or store missing |
 | `history` | Lists snapshots newest first (ordered by parent chain) with short ID, timestamp, file count, and message | Not initialized, store missing, or history is empty |
@@ -110,26 +110,12 @@ commitx/
   src/engine.js     Snapshots, diff, size-limit checks, two-pass restore, SHA-256 (ZERO node:fs)
   src/storage.js    MemoryStorage, FolderStorage (local & Drive), DiskWorkspace, atomic writes, repo registry
   src/rules.js      Path safety, ignore list, auto commit message, 6-stack project detection
-  src/auth.js       Local web login (crypto.scryptSync, timingSafeEqual, HttpOnly SameSite=Strict sessions)
+  src/auth.js       Local web login (crypto.scryptSync, timingSafeEqual, 429 lockout, HttpOnly SameSite=Strict sessions)
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test
+  test/             Automated test suites for node --test (91 tests across 10 suites)
 ```
-
-### Key Engineering Choices
-
-1. **One engine, many storages:** `src/engine.js` never imports `node:fs`. It talks strictly to a 6-method storage adapter (`has`, `get`, `put`, `readSnapshot`, `writeSnapshot`, `listSnapshots`), so `MemoryStorage` (instant unit tests), local `.commitx/`, and Google Drive for Desktop synced folders execute the exact same engine logic.
-2. **Content-addressed storage & canonical manifests:**
-   ```text
-   .commitx/
-     config.json            storage choice, path, maxSizeMb, lastSeenSnapshotId, ignores
-     objects/ab/cdef...     raw file bytes named by SHA-256 hash
-     snapshots/<id>.json    canonical JSON manifest; <id> = SHA-256(manifest payload)
-   ```
-3. **Atomic writes:** Every object, snapshot, auth file, and config write goes to a unique `.tmp-*` file in the same directory, flushes with `fsyncSync`, and atomically renames into place.
-4. **Two-pass restore:** Pass 1 verifies storage state, manifest SHA-256, safe relative paths, and every object's SHA-256 in memory. Pass 2 touches the project folder **only** if every single check in Pass 1 succeeds.
-5. **Storage states (`ready`, `missing`, `changed-elsewhere`):** CommitX tracks the last snapshot ID observed by this machine in local `.commitx/config.json`. Before `push` or `restore`, it checks that the store folder exists (`missing` if unmounted) and that the store's latest snapshot matches what this machine last saw with no forked tips (`changed-elsewhere` if another machine updated the synced Drive folder).
 
 ---
 
@@ -143,56 +129,114 @@ commitx/
 
 ---
 
-## Terminal Aesthetic & Safe Output
+## Precision Test Index (All 91 Tests Mapped 1-to-1)
 
-CommitX uses plain ANSI escape codes (no third-party colour library) in a dark, restrained technical style:
-- **Cyan** accent for the compact banner (`COMMITX // version vault`), section headers (`01 // PUSH`), and snapshot IDs.
-- **Green** (`+ added`), **yellow** (`~ modified`, warnings), and **red** (`- removed`, errors).
-- **Safe plain output:** Colour is automatically disabled whenever `NO_COLOR` is present in the environment, `TERM=dumb`, or stdout is piped/not a TTY. All markers use plain ASCII so older Windows terminals render cleanly.
+Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
----
+### `test/engine.test.js` (28 tests)
+- `starts with empty history and ready state on a fresh store`
+- `returns a defined message without crashing when pushing an empty folder`
+- `pushes files, generates an auto message, and verifies every object`
+- `uses a custom commit message when provided`
+- `refuses to create a duplicate snapshot when nothing changed`
+- `deduplicates identical content across files and pushes`
+- `saves and restores an empty (0-byte) file identically`
+- `round-trips Unicode and emoji file names and content identically`
+- `round-trips arbitrary binary bytes (0x00..0xFF) identically`
+- `round-trips a ~5 MB file identically`
+- `rejects hostile paths such as ../secret, absolute paths, and null bytes`
+- `skips ignored folders such as node_modules, .commitx, and dist`
+- `lists history newest first even when snapshots share the exact same millisecond`
+- `returns an empty diff for two identical snapshots`
+- `reports added, removed, and modified files together accurately in diff`
+- `restores exact files of an earlier snapshot and removes later additions`
+- `refuses restore on unknown or malformed snapshot id and leaves workspace untouched`
+- `refuses restore when any stored object is corrupted and writes nothing to workspace`
+- `refuses restore when a snapshot manifest itself has been tampered with`
+- `refuses restore when a stored object is missing`
+- `stops push and restore when storage is missing (unmounted)`
+- `stops push and restore when storage changed elsewhere (another machine pushed)`
+- `detects concurrent forked tips in storage as changed-elsewhere`
+- `computes pure file-map diffs deterministically`
+- `refuses restore if a crafted manifest with a valid hash contains a traversal path`
+- `handles filenames matching Object.prototype keys safely (constructor, toString)`
+- `enforces maxSizeMb on push, refuses before writing when over limit, and respects deduplication`
+- `rejects invalid maxSizeMb values cleanly`
 
-## Precision Matrix: Tested Edge Cases
+### `test/storage.test.js` (16 tests)
+- `init on a fresh folder creates local store with empty history`
+- `init run twice keeps existing snapshots and returns a warning`
+- `throws NOT_INITIALIZED when loading a folder before init`
+- `throws INVALID_CONFIG on malformed .commitx/config.json`
+- `stores objects under objects/<ab>/<cdef...> and snapshots under snapshots/<id>.json`
+- `round-trips empty file, Unicode/emoji names & content, and a 5 MB file on real disk`
+- `refuses restore on disk when a stored object is corrupted and touches nothing`
+- `refuses restore on disk when a snapshot JSON file is corrupted`
+- `supports Drive-synced folder storage and stops cleanly when folder is missing (unmounted)`
+- `detects changed-elsewhere when a second machine pushes to the same Drive folder`
+- `ignores OS/Drive metadata files like desktop.ini inside snapshots directory`
+- `atomicWriteFile overwrites target cleanly and leaves no temp files`
+- `DiskWorkspace refuses any path escaping the project folder on apply`
+- `persists maxSizeMb in config.json and refuses disk push exceeding limit`
+- `rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG`
+- `leaves zero objects, snapshots, or temp files when first push exceeds maxSizeMb, and allows deduplicated re-push within limit`
 
-Every claim below is backed by an automated test in `test/` executed by `npm test`.
+### `test/rules.test.js` (14 tests)
+- `formats modified, added, and removed files matching the documented example`
+- `uses singular "file" when exactly one file changed`
+- `truncates cleanly with "+N more" when many files changed`
+- `produces identical output for identical input regardless of input array order`
+- `detects package.json with a start script (highest priority)`
+- `falls through safely if package.json has no start script or invalid JSON`
+- `ignores directories named package.json, index.html, or main.py`
+- `returns null when no known project type matches`
+- `keeps command arguments strictly separate when paths have spaces or quotes`
+- `adds npm install step before npm start when Node dependencies exist and node_modules is missing`
+- `detects Go (go.mod / main.go), Rust (Cargo.toml), Makefile, and Python app.py`
+- `validates normal paths and rejects traversal/absolute paths`
+- `ignores default build/dependency/internal folders at any depth`
+- `describes storage states clearly`
 
-| Area | Edge Case | Expected & Verified Result | Test Suite |
-| --- | --- | --- | --- |
-| `init` | Run on a fresh folder (with storage folder & max size MB) | Store & config created with `maxSizeMb`, history empty | `test/storage.test.js`, `test/cli.test.js` |
-| `init` | Run twice on initialized folder | Existing snapshots kept untouched, warning shown | `test/storage.test.js`, `test/cli.test.js` |
-| `init` | Invalid size limit (`0`, `-5`, `"abc"`, empty answer, `NaN`, `Infinity`) | Rejected with `INVALID_INPUT`, exit code 1 | `test/engine.test.js`, `test/cli.test.js` |
-| `push` | Run before `init` | Clear `NOT_INITIALIZED` error, non-zero exit code, no stack trace | `test/storage.test.js`, `test/cli.test.js` |
-| `push` | Projected store exceeds `maxSizeMb` (single or cumulative) | Refused with `STORAGE_SIZE_LIMIT` before writing any object/manifest; deduplicated bytes counted once | `test/engine.test.js`, `test/storage.test.js`, `test/cli.test.js` |
-| `push` | No changes since last snapshot | `"Nothing to push"`, no duplicate snapshot | `test/engine.test.js`, `test/cli.test.js` |
-| `push` | Same content saved twice (across files or pushes) | No duplicate snapshot; content object stored once | `test/engine.test.js` |
-| `push` | Empty file (0 bytes) | Saved and restored byte-for-byte identically | `test/engine.test.js`, `test/storage.test.js` |
-| `push` | Empty folder | Defined message (`Nothing to push`), no crash | `test/engine.test.js`, `test/cli.test.js` |
-| `push` | Unicode & emoji in file names and content | Round-trip is byte-for-byte identical | `test/engine.test.js`, `test/storage.test.js` |
-| `push` | Arbitrary binary data (`0x00..0xFF`) | Round-trip is byte-for-byte identical | `test/engine.test.js` |
-| `push` | Large file (~5 MB) | Round-trip is byte-for-byte identical | `test/engine.test.js`, `test/storage.test.js` |
-| `push` | Hostile paths (`../secret`, `..\\secret`, `/etc/passwd`, `C:\\secret`, `d:rel`, `a\0b`, `.`, `./a`, empty) | Rejected with `INVALID_PATH`; nothing written | `test/engine.test.js`, `test/rules.test.js`, `test/storage.test.js` |
-| `push` | Prototype-key filenames (`toString`, `constructor`) | Handled safely without prototype collision | `test/engine.test.js` |
-| `push` | Ignored folders (`node_modules`, `.commitx`, `dist`, `build`) | Skipped during snapshots; untouched on restore | `test/engine.test.js`, `test/rules.test.js`, `test/storage.test.js` |
-| `history` | Multiple snapshots created in the same millisecond | Ordered strictly newest-first via `parent` links | `test/engine.test.js` |
-| `diff` | Two identical snapshots | Empty added/modified/removed lists | `test/engine.test.js` |
-| `diff` | Added, removed, and modified files together | All three lists accurate and sorted; supports short prefixes | `test/engine.test.js`, `test/cli.test.js` |
-| `restore` | Unknown or malformed snapshot ID (`../secret`, non-hex, too short) | Clear error, exit code 1, folder untouched | `test/engine.test.js`, `test/cli.test.js` |
-| `restore` | Stored object corrupted on disk or in memory | Refused by SHA-256 hash check in Pass 1; nothing written | `test/engine.test.js`, `test/storage.test.js`, `test/cli.test.js` |
-| `restore` | Stored object missing | Refused in Pass 1; nothing written | `test/engine.test.js` |
-| `restore` | Snapshot manifest JSON tampered or crafted with `../escape.txt` | Refused by manifest hash & path check; nothing written | `test/engine.test.js`, `test/storage.test.js` |
-| `storage` | Store folder missing (Drive not mounted) | Stops `push` & `restore` with `STORAGE_MISSING` | `test/engine.test.js`, `test/storage.test.js`, `test/cli.test.js` |
-| `storage` | Store changed by another machine (linear advance or forked tips) | Stops `push` & `restore` with `STORAGE_CHANGED_ELSEWHERE` | `test/engine.test.js`, `test/storage.test.js`, `test/cli.test.js` |
-| `storage` | Malformed `.commitx/config.json` or negative `maxSizeMb` | Clean `INVALID_CONFIG` error, no stack trace | `test/storage.test.js` |
-| `storage` | OS/Drive metadata (`desktop.ini`, orphaned `.tmp-*`) in `snapshots/` | Ignored safely without breaking history | `test/storage.test.js` |
-| `run` | Node (`package.json` + auto `npm install` if `node_modules` missing), HTML, Python, Go, Rust, Makefile | Correct stack & ordered steps detected; prints command and executes immediately without Enter confirmation | `test/rules.test.js`, `test/cli.test.js` |
-| `run` | No known project type (or directories named `package.json`/`index.html`/`main.py`) | Stops with `NO_PROJECT_TYPE` listing every checked file, exit code 1 | `test/rules.test.js`, `test/cli.test.js` |
-| `run` | Broken JSON or missing `scripts.start` in `package.json` | Falls through safely to next stack rule | `test/rules.test.js` |
-| `run` | Folder names with spaces or quotes | Command arguments kept strictly separate with `shell: false` | `test/rules.test.js`, `test/cli.test.js` |
-| `run` | Crashing project on start (`process.exit(7)`) with open stdin | Prints exit code cleanly without hanging or raw stack trace | `test/cli.test.js` |
-| `auth` | Password hashing, weak password/bad username, wrong login, 10 rapid wrong passwords, duplicate setup, session TTL & logout | Uses `crypto.scryptSync` + unique salt + `timingSafeEqual`; `HttpOnly; SameSite=Strict` cookies; locks with `429 AUTH_LOCKED` + `Retry-After`; rejects duplicate setup (`409`) | `test/auth.test.js`, `test/web.test.js` |
-| `web` | Localhost binding (`127.0.0.1`), zero external URLs, strict CSP, static traversal, made-up URLs, logout Back-button safety, read-only enforcement | Bound strictly to `127.0.0.1`; zero `http(s)://` links; HTML 404 page on unknown routes; `Cache-Control: no-store`; `405 READ_ONLY` on writes; `401` when logged out | `test/web.test.js`, `test/cli.test.js` |
-| `web` | Empty repo, 105-snapshot performance, file browser, historical ref viewer, commits, unified line diffs, corrupted object on disk | Empty repo friendly state; 105-commit reload fast; binary & `../` rejected; corrupted objects refused with `422 CORRUPTED_OBJECT`; responsive CSS media queries verified | `test/web.test.js` |
-| `ui` / `cli` | `NO_COLOR`, piped output, unknown command (`commitx banana`), unclosed quotes | Zero ANSI codes when disabled; unknown command prints help text + exit code 1; zero raw stack traces | `test/ui.test.js`, `test/cli.test.js` |
+### `test/ui.test.js` (4 tests)
+- `enables colour only when TTY is true and NO_COLOR is absent`
+- `strips all ANSI codes when colour is disabled (NO_COLOR or piped)`
+- `emits cyan accent and green/yellow/red status colours when TTY colour is active`
+- `formats empty and non-empty history cleanly`
+
+### `test/auth.test.js` (4 tests)
+- `hashes passwords with scryptSync and unique random salts and verifies accurately`
+- `sets up an account once, blocks duplicate setup, and issues HttpOnly SameSite=Strict cookie`
+- `logs in, rejects wrong credentials, expires sessions, and clears cookie on logout`
+- `locks login after repeated wrong passwords and unlocks after lockout window`
+
+### `test/cli.test.js` (15 tests)
+- `parses plain words, quoted arguments, and preserves Windows backslashes`
+- `rejects unclosed quotes cleanly`
+- `fails with non-zero exit code and no stack trace when running push before init`
+- `handles empty folder push with a defined message and no crash`
+- `runs complete local lifecycle: init, push, status, diff, history, restore`
+- `refuses restore on corrupted object or malformed id with exit code 1 and no stack trace`
+- `stops cleanly when Drive-backed store is missing or changed elsewhere`
+- `handles run command: unknown folder lists checked stacks and auto-runs Node without Enter`
+- `asks for storage folder and size limit in MB during init, and refuses push over limit`
+- `runs a crashing project without hanging on open stdin and reports its exit code cleanly`
+- `installs missing local node_modules then starts a Node project automatically on run`
+- `executes a Python main.py project automatically on run when python is installed`
+- `starts commitx web bound to 127.0.0.1 only and shuts down cleanly`
+- `supports interactive prompt mode with multiple commands and recovers from bad input`
+- `rejects unknown commands with help text and exit code 1, and rejects missing arguments`
+
+### `test/web.test.js` (10 tests)
+- `binds strictly to 127.0.0.1, serves local assets with strict CSP, and blocks path traversal`
+- `bundles all web assets locally with zero external URLs, CDNs, or Google Fonts`
+- `enforces scrypt login, HttpOnly SameSite=Strict session cookies, logout, and read-only API`
+- `serves GitHub-style repo list, file tree, verified file viewer, commit history, and line diffs`
+- `computes accurate unified line diffs with insertions, deletions, and context`
+- `serves a styled offline HTML 404 page on made-up URLs and rejects ../../ API paths`
+- `locks login with HTTP 429 and Retry-After after 10 rapid wrong passwords`
+- `handles an empty repository cleanly and loads 100+ snapshots fast`
+- `matches CLI history and diff output identically against web API commits and commit diffs`
+- `closes active connections and releases port immediately when stopped`
 
 ---
 
@@ -201,15 +245,17 @@ Every claim below is backed by an automated test in `test/` executed by `npm tes
 CommitX is intentionally small and honest about what it does not do:
 
 - **Web login protects the web page only — files on disk are NOT encrypted:** The `scryptSync` username/password and `HttpOnly; SameSite=Strict` cookie protect access to the local `127.0.0.1` web viewer only. Stored snapshots, objects, and project files inside the local or Drive-synced folder remain plain unencrypted files, so anyone with disk or Drive-folder access can read them.
+- **Single global login lockout counter on `127.0.0.1`:** Because `commitx web` listens only on `127.0.0.1`, all local requests come from the same machine and share **one in-memory failure counter**. **5 consecutive failed logins** lock out login for **60 seconds** (`HTTP 429 Too Many Requests` with `Retry-After`). Any local process or browser tab guessing wrong 5 times will lock you out of the web page for 60 seconds (or until `commitx web` is restarted, since the counter and sessions live in memory).
 - **No merging:** If two machines write to the same Drive-synced store, CommitX detects the divergence (`changed-elsewhere`) and stops instead of attempting an automatic merge.
 - **No branches or tags:** History is a single linear chain of snapshots.
 - **No direct GitHub or Google Drive API:** Cloud backup works by pointing storage at a folder synced by Google Drive for Desktop. Without a local sync folder app, only local storage is available.
 - **Not compatible with Git:** CommitX cannot read or write `.git` repositories.
-- **Limited project detection:** `run` recognizes only the six explicit project rules (Node `package.json`, static `index.html`, Python `main.py`/`app.py`, Go `go.mod`/`main.go`, Rust `Cargo.toml`, and `Makefile`). Running projects still requires the corresponding runtime (`node`/`npm`, `python`, `go`, `cargo`, `make`) to be installed on the machine; Node projects needing `npm install` require internet access for npm itself if `node_modules` is missing.
-- **Read-only web UI & local-only access:** `commitx web` listens strictly on `127.0.0.1` and does not accept commits/restores from the browser (use the CLI for write operations). Sessions are kept in memory, so restarting `commitx web` requires signing in again.
+- **Limited project detection:** `run` recognizes only the six explicit project rules (Node `package.json`, static `index.html`, Python `main.py`/`app.py`, Go `go.mod`/`main.go`, Rust `Cargo.toml`, and `Makefile`). Running projects still requires the corresponding runtime (`node`/`npm`, `python`, `go`, `cargo`, `make`) on the machine; Node projects with missing `node_modules` and external registry dependencies require internet for `npm install` itself.
+- **Read-only web UI & local-only access:** `commitx web` listens strictly on `127.0.0.1` and does not accept commits or restores from the browser (use the CLI for write operations). Sessions are kept in memory, so restarting `commitx web` requires signing in again.
 - **Whole-file storage (no delta compression):** Modifying 1 byte of a large file stores the full new version under its new SHA-256 hash.
 - **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `push`/`status`.
 - **Empty directories, symbolic links, and POSIX mode bits:** CommitX tracks regular file contents (`path -> hash`); empty directories are not recorded, symbolic links are skipped during scan and rejected during restore to prevent path escape, and executable permission bits are not stored in manifests.
+- **Manual browser & TTY checks not simulated in `node --test`:** Visual rendering at 375px/768px in DevTools, reloading with Wi-Fi physically disabled, live interactive TTY `Ctrl+C` signals, and clicking the real browser Back button after logout are supported by the implementation (`@media` breakpoints, zero external URLs + `default-src 'self'` CSP, `SIGINT` handlers, `Cache-Control: no-store` + DOM clearing) and should be verified directly in your own browser and terminal.
 
 ---
 

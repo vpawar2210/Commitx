@@ -1,4 +1,11 @@
 .commitx/
+web-auth.json
+users.json
+credentials.json
+repos.json
+sessions.json
+.env
+.env.*
 node_modules/
 *.tmp-*
 .DS_Store

@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { initProject, loadProject } from '../src/storage.js';
 import { startWebServer, computeUnifiedDiff } from '../src/web.js';
+
+const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli.js');
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const tempDirs = [];
@@ -376,5 +379,98 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
 
     const elapsedMs = Date.now() - t0;
     assert.equal(elapsedMs < 2000, true, `Expected 105-commit web load < 2000ms, took ${elapsedMs}ms`);
+  });
+
+  it('matches CLI history and diff output identically against web API commits and commit diffs', async () => {
+    const dir = makeTempDir('commitx-parity-');
+    const homeDir = makeTempDir('commitx-parity-home-');
+    const env = { ...process.env, COMMITX_HOME: homeDir, NO_COLOR: '1' };
+
+    initProject(dir, { storageType: 'local', register: false });
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'line 1\n');
+    fs.writeFileSync(path.join(dir, 'old.txt'), 'remove me\n');
+    const c1 = loadProject(dir).engine.push(loadProject(dir).workspace.scan(), {
+      message: 'First commit',
+    }).snapshot;
+
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'line 1\nline 2\n');
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'added file\n');
+    fs.rmSync(path.join(dir, 'old.txt'));
+    const c2 = loadProject(dir).engine.push(loadProject(dir).workspace.scan(), {
+      message: 'Second commit',
+    }).snapshot;
+
+    // CLI history & diff
+    const cliHist = spawnSync(process.execPath, [CLI_PATH, 'history'], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+    });
+    const cliDiff = spawnSync(process.execPath, [CLI_PATH, 'diff', c1.id, c2.id], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+    });
+    assert.equal(cliHist.status, 0);
+    assert.equal(cliDiff.status, 0);
+
+    // Web API commits & commit diff
+    const { url } = await startIsolatedServer(dir);
+    const setupRes = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'parity', password: 'parity-password' }),
+    });
+    const cookie = extractCookiePair(setupRes.headers.get('set-cookie'));
+    const headers = { Cookie: cookie };
+
+    const { repos } = await (await fetch(`${url}/api/repos`, { headers })).json();
+    const repoId = repos[0].id;
+    const { commits } = await (await fetch(`${url}/api/repos/${repoId}/commits`, { headers })).json();
+    const detail = await (
+      await fetch(`${url}/api/repos/${repoId}/commits/${c2.id}`, { headers })
+    ).json();
+
+    // Verify commit order, IDs, and messages match CLI history
+    assert.deepEqual(
+      commits.map((c) => c.shortId),
+      [c2.id.slice(0, 7), c1.id.slice(0, 7)]
+    );
+    assert.ok(cliHist.stdout.indexOf(c2.id.slice(0, 7)) < cliHist.stdout.indexOf(c1.id.slice(0, 7)));
+    assert.match(cliHist.stdout, /Second commit/);
+    assert.match(cliHist.stdout, /First commit/);
+
+    // Verify changed files match CLI diff
+    const webChanged = detail.files.map((f) => `${f.status}:${f.path}`).sort();
+    assert.deepEqual(webChanged, ['added:b.txt', 'modified:a.txt', 'removed:old.txt']);
+    assert.match(cliDiff.stdout, /\+\s+b\.txt\s+added/);
+    assert.match(cliDiff.stdout, /~\s+a\.txt\s+modified/);
+    assert.match(cliDiff.stdout, /-\s+old\.txt\s+removed/);
+  });
+
+  it('closes active connections and releases port immediately when stopped', async () => {
+    const dir = makeTempDir();
+    const started = await startWebServer({
+      projectDir: dir,
+      port: 0,
+      authFilePath: path.join(makeTempDir(), 'web-auth.json'),
+      includeRegistry: false,
+    });
+
+    const res = await fetch(`${started.url}/api/auth/status`);
+    assert.equal(res.status, 200);
+
+    started.server.closeAllConnections();
+    await new Promise((resolve) => started.server.close(() => resolve()));
+
+    // Immediately re-binding to the exact same port succeeds
+    const restarted = await startWebServer({
+      projectDir: dir,
+      port: started.port,
+      authFilePath: path.join(makeTempDir(), 'web-auth.json'),
+      includeRegistry: false,
+    });
+    activeServers.push(restarted.server);
+    assert.equal(restarted.port, started.port);
   });
 });
