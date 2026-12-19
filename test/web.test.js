@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { startWebServer } from '../src/web.js';
+import { initProject, loadProject } from '../src/storage.js';
+import { startWebServer, computeUnifiedDiff } from '../src/web.js';
 
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const tempDirs = [];
 const activeServers = [];
 
@@ -26,141 +29,258 @@ afterEach(async () => {
   }
 });
 
-async function startTempServer(projectDir) {
-  const started = await startWebServer({ projectDir, port: 0 });
+async function startIsolatedServer(projectDir, extra = {}) {
+  const authDir = makeTempDir('commitx-auth-dir-');
+  const authFilePath = path.join(authDir, 'web-auth.json');
+  const started = await startWebServer({
+    projectDir,
+    port: 0,
+    authFilePath,
+    includeRegistry: false,
+    ...extra,
+  });
   activeServers.push(started.server);
-  return started;
+  return { ...started, authFilePath };
 }
 
-describe('CommitX Optional Local Web Vault', () => {
-  it('serves whitelisted frontend assets and blocks static path traversal', async () => {
+function extractCookiePair(setCookieHeader) {
+  assert.ok(setCookieHeader, 'Expected Set-Cookie header');
+  return setCookieHeader.split(';')[0];
+}
+
+describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
+  it('binds strictly to 127.0.0.1, serves local assets with strict CSP, and blocks path traversal', async () => {
     const dir = makeTempDir();
-    const { url } = await startTempServer(dir);
+    const { url, host } = await startIsolatedServer(dir);
+
+    assert.equal(host, '127.0.0.1');
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
 
     const htmlRes = await fetch(`${url}/`);
     assert.equal(htmlRes.status, 200);
     assert.match(htmlRes.headers.get('content-type'), /text\/html/);
+    assert.match(htmlRes.headers.get('content-security-policy'), /default-src 'self'/);
     const html = await htmlRes.text();
     assert.match(html, /COMMITX/);
+    assert.match(html, /name="viewport"/);
 
     const cssRes = await fetch(`${url}/styles.css`);
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers.get('content-type'), /text\/css/);
+    const css = await cssRes.text();
+    assert.match(css, /@media\s*\(max-width:/);
 
     const jsRes = await fetch(`${url}/app.js`);
     assert.equal(jsRes.status, 200);
     assert.match(jsRes.headers.get('content-type'), /application\/javascript/);
 
-    // Traversal & non-whitelisted files are blocked
-    const evil1 = await fetch(`${url}/../package.json`);
-    assert.equal(evil1.status, 404);
-    const evil2 = await fetch(`${url}/%2e%2e/cli.js`);
-    assert.equal(evil2.status, 404);
+    // Static traversal & non-whitelisted files are blocked
+    assert.equal((await fetch(`${url}/../package.json`)).status, 404);
+    assert.equal((await fetch(`${url}/%2e%2e/cli.js`)).status, 404);
   });
 
-  it('drives init, push, inspect, verify, and two-pass restore via the same CommitXEngine', async () => {
-    const dir = makeTempDir();
-    fs.writeFileSync(path.join(dir, 'index.html'), '<h1>v1</h1>');
-    const { url } = await startTempServer(dir);
-
-    // 1. Uninitialized state
-    const state0 = await (await fetch(`${url}/api/state`)).json();
-    assert.equal(state0.initialized, false);
-    assert.equal(state0.projectRun.type, 'html');
-
-    // 2. Init local store
-    const initRes = await (
-      await fetch(`${url}/api/init`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storageType: 'local' }),
-      })
-    ).json();
-    assert.equal(initRes.ok, true);
-    assert.equal(initRes.created, true);
-    assert.equal(initRes.state.initialized, true);
-    assert.equal(initRes.state.status.diff.added.includes('index.html'), true);
-
-    // 3. Push verified snapshot
-    const pushRes = await (
-      await fetch(`${url}/api/push`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      })
-    ).json();
-    assert.equal(pushRes.ok, true);
-    assert.equal(pushRes.created, true);
-    const snap1Id = pushRes.snapshot.id;
-
-    // 4. Modify working file & inspect snapshot diff
-    fs.writeFileSync(path.join(dir, 'index.html'), '<h1>v2-modified</h1>');
-    const inspectRes = await (await fetch(`${url}/api/snapshot/${snap1Id}`)).json();
-    assert.equal(inspectRes.ok, true);
-    assert.deepEqual(inspectRes.diffVsWorking.modified, ['index.html']);
-
-    // 5. Verify SHA-256 integrity
-    const verifyRes = await (
-      await fetch(`${url}/api/verify/${snap1Id}`, { method: 'POST' })
-    ).json();
-    assert.equal(verifyRes.ok, true);
-    assert.equal(verifyRes.verifiedFiles, 1);
-
-    // 6. Two-pass restore reverts file to v1
-    const restoreRes = await (
-      await fetch(`${url}/api/restore/${snap1Id}`, { method: 'POST' })
-    ).json();
-    assert.equal(restoreRes.ok, true);
-    assert.equal(restoreRes.restoredCount, 1);
-    assert.equal(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), '<h1>v1</h1>');
+  it('bundles all web assets locally with zero external URLs, CDNs, or Google Fonts', () => {
+    for (const fileName of ['index.html', 'styles.css', 'app.js']) {
+      const content = fs.readFileSync(path.join(WEB_DIR, fileName), 'utf8');
+      assert.equal(
+        /https?:\/\//i.test(content),
+        false,
+        `Found external URL in web/${fileName}`
+      );
+      assert.equal(/fonts\.googleapis|cdn\.|unpkg|jsdelivr/i.test(content), false);
+    }
   });
 
-  it('refuses corrupted objects, malformed IDs, and bad JSON cleanly with proper HTTP codes', async () => {
+  it('enforces scrypt login, HttpOnly SameSite=Strict session cookies, logout, and read-only API', async () => {
     const dir = makeTempDir();
-    fs.writeFileSync(path.join(dir, 'data.txt'), 'original');
-    const { url } = await startTempServer(dir);
+    initProject(dir, { storageType: 'local', maxSizeMb: 25, register: false });
+    const { url, authFilePath } = await startIsolatedServer(dir);
 
-    await fetch(`${url}/api/init`, {
+    // Before setup: status reports not configured, /api/repos returns 401
+    const status0 = await (await fetch(`${url}/api/auth/status`)).json();
+    assert.equal(status0.configured, false);
+    assert.equal(status0.authenticated, false);
+    assert.equal((await fetch(`${url}/api/repos`)).status, 401);
+
+    // Setup creates scrypt account & sets HttpOnly SameSite=Strict cookie
+    const setupRes = await fetch(`${url}/api/auth/setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ storageType: 'local' }),
+      body: JSON.stringify({ username: 'vjdev', password: 'vault-password-123' }),
     });
-    const pushData = await (
-      await fetch(`${url}/api/push`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: 'baseline' }),
-      })
+    assert.equal(setupRes.status, 201);
+    const setCookie = setupRes.headers.get('set-cookie');
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    const cookie = extractCookiePair(setCookie);
+
+    // Stored credentials file uses scrypt and never stores plaintext password
+    const storedAuth = JSON.parse(fs.readFileSync(authFilePath, 'utf8'));
+    assert.equal(storedAuth.algorithm, 'scrypt');
+    assert.equal(JSON.stringify(storedAuth).includes('vault-password-123'), false);
+
+    // Second setup attempt is rejected with 409
+    const dupSetup = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'other', password: 'other-password' }),
+    });
+    assert.equal(dupSetup.status, 409);
+
+    // Authenticated GET /api/repos succeeds
+    const reposRes = await fetch(`${url}/api/repos`, { headers: { Cookie: cookie } });
+    assert.equal(reposRes.status, 200);
+    const reposBody = await reposRes.json();
+    assert.equal(reposBody.repos.length, 1);
+    assert.equal(reposBody.repos[0].maxSizeMb, 25);
+
+    // Read-only enforcement: POST /api/repos is refused with 405 READ_ONLY
+    const writeAttempt = await fetch(`${url}/api/repos`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(writeAttempt.status, 405);
+
+    // Logout clears cookie and revokes session immediately
+    const logoutRes = await fetch(`${url}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.match(logoutRes.headers.get('set-cookie'), /Max-Age=0/);
+    assert.equal((await fetch(`${url}/api/repos`, { headers: { Cookie: cookie } })).status, 401);
+
+    // Wrong password rejected with 401; correct password logs back in
+    const badLogin = await fetch(`${url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'vjdev', password: 'wrong-password' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const goodLogin = await fetch(`${url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'vjdev', password: 'vault-password-123' }),
+    });
+    assert.equal(goodLogin.status, 200);
+    const newCookie = extractCookiePair(goodLogin.headers.get('set-cookie'));
+    assert.equal((await fetch(`${url}/api/repos`, { headers: { Cookie: newCookie } })).status, 200);
+  });
+
+  it('serves GitHub-style repo list, file tree, verified file viewer, commit history, and line diffs', async () => {
+    const dir = makeTempDir('commitx-gh-');
+    initProject(dir, { storageType: 'local', register: false });
+
+    // Commit 1
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'const v = 1;\nconsole.log(v);\n');
+    fs.writeFileSync(path.join(dir, 'README.md'), '# Demo\n');
+    const loaded1 = loadProject(dir);
+    const c1 = loaded1.engine.push(loaded1.workspace.scan(), { message: 'Initial commit' }).snapshot;
+
+    // Commit 2: modify src/app.js, add binary file, remove README.md
+    fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'const v = 2;\nconsole.log(v);\nconsole.log("done");\n');
+    fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+    fs.rmSync(path.join(dir, 'README.md'));
+    const loaded2 = loadProject(dir);
+    const c2 = loaded2.engine.push(loaded2.workspace.scan()).snapshot;
+
+    const { url } = await startIsolatedServer(dir);
+    const setupRes = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'secret-password' }),
+    });
+    const cookie = extractCookiePair(setupRes.headers.get('set-cookie'));
+    const headers = { Cookie: cookie };
+
+    // 1. Repositories list
+    const { repos } = await (await fetch(`${url}/api/repos`, { headers })).json();
+    assert.equal(repos.length, 1);
+    const repoId = repos[0].id;
+    assert.equal(repos[0].commitCount, 2);
+
+    // 2. File browser at root and inside src/
+    const rootTree = await (await fetch(`${url}/api/repos/${repoId}`, { headers })).json();
+    assert.equal(rootTree.tree.entries.some((e) => e.type === 'dir' && e.name === 'src'), true);
+    assert.equal(rootTree.tree.entries.some((e) => e.type === 'file' && e.name === 'bin.dat'), true);
+
+    const srcTree = await (await fetch(`${url}/api/repos/${repoId}?dir=src`, { headers })).json();
+    assert.equal(srcTree.tree.entries.length, 1);
+    assert.equal(srcTree.tree.entries[0].path, 'src/app.js');
+
+    // Browse historical commit c1 -> README.md exists there!
+    const oldTree = await (await fetch(`${url}/api/repos/${repoId}?ref=${c1.id}`, { headers })).json();
+    assert.equal(oldTree.tree.entries.some((e) => e.name === 'README.md'), true);
+
+    // 3. Verified text & binary file viewer + hostile path rejection
+    const textFile = await (
+      await fetch(`${url}/api/repos/${repoId}/file?path=src/app.js`, { headers })
     ).json();
-    const snapId = pushData.snapshot.id;
+    assert.equal(textFile.verified, true);
+    assert.equal(textFile.binary, false);
+    assert.match(textFile.content, /const v = 2;/);
 
-    // Malformed JSON body -> HTTP 400
-    const badJson = await fetch(`${url}/api/push`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{not-json',
-    });
-    assert.equal(badJson.status, 400);
+    const binFile = await (
+      await fetch(`${url}/api/repos/${repoId}/file?path=bin.dat`, { headers })
+    ).json();
+    assert.equal(binFile.binary, true);
+    assert.equal(binFile.content, null);
 
-    // Malformed snapshot ID -> HTTP 400
-    const badId = await fetch(`${url}/api/snapshot/not-valid-hex`);
-    assert.equal(badId.status, 400);
+    const evilPath = await fetch(`${url}/api/repos/${repoId}/file?path=../secret`, { headers });
+    assert.equal(evilPath.status, 400);
 
-    // Corrupt object on disk -> verify & restore refuse with HTTP 422 and touch nothing!
-    fs.writeFileSync(path.join(dir, 'data.txt'), 'live edit');
-    const hash = pushData.snapshot.files['data.txt'];
-    fs.writeFileSync(
-      path.join(dir, '.commitx', 'objects', hash.slice(0, 2), hash.slice(2)),
-      'TAMPERED'
+    // 4. Commit history
+    const { commits } = await (await fetch(`${url}/api/repos/${repoId}/commits`, { headers })).json();
+    assert.deepEqual(
+      commits.map((c) => c.id),
+      [c2.id, c1.id]
+    );
+    assert.deepEqual(commits[0].stats, { added: 1, modified: 1, removed: 1 });
+
+    // 5. Commit detail & unified line-by-line diff
+    const commitDetail = await (
+      await fetch(`${url}/api/repos/${repoId}/commits/${c2.id}`, { headers })
+    ).json();
+    assert.equal(commitDetail.stats.filesChanged, 3);
+    assert.equal(commitDetail.stats.insertions >= 2, true);
+    assert.equal(commitDetail.stats.deletions >= 2, true);
+
+    const appDiff = commitDetail.files.find((f) => f.path === 'src/app.js');
+    assert.equal(appDiff.status, 'modified');
+    assert.equal(appDiff.hunks.length >= 1, true);
+    assert.equal(
+      appDiff.hunks[0].lines.some((l) => l.type === 'del' && l.text === 'const v = 1;'),
+      true
+    );
+    assert.equal(
+      appDiff.hunks[0].lines.some((l) => l.type === 'add' && l.text === 'const v = 2;'),
+      true
     );
 
-    const verifyCorrupt = await fetch(`${url}/api/verify/${snapId}`, { method: 'POST' });
-    assert.equal(verifyCorrupt.status, 422);
-    const verifyBody = await verifyCorrupt.json();
-    assert.equal(verifyBody.code, 'CORRUPTED_OBJECT');
+    // 6. Corrupt object on disk -> read-only web viewer refuses with 422 CORRUPTED_OBJECT!
+    const appHash = c2.files['src/app.js'];
+    fs.writeFileSync(
+      path.join(dir, '.commitx', 'objects', appHash.slice(0, 2), appHash.slice(2)),
+      'CORRUPTED OBJECT BYTES'
+    );
+    const corruptFileRes = await fetch(`${url}/api/repos/${repoId}/file?path=src/app.js`, { headers });
+    assert.equal(corruptFileRes.status, 422);
+    assert.equal((await corruptFileRes.json()).code, 'CORRUPTED_OBJECT');
 
-    const restoreCorrupt = await fetch(`${url}/api/restore/${snapId}`, { method: 'POST' });
-    assert.equal(restoreCorrupt.status, 422);
-    assert.equal(fs.readFileSync(path.join(dir, 'data.txt'), 'utf8'), 'live edit');
+    const corruptDiffRes = await fetch(`${url}/api/repos/${repoId}/commits/${c2.id}`, { headers });
+    assert.equal(corruptDiffRes.status, 422);
+  });
+
+  it('computes accurate unified line diffs with insertions, deletions, and context', () => {
+    const diff = computeUnifiedDiff('a\nb\nc\n', 'a\nb-edited\nc\nd\n');
+    assert.equal(diff.insertions, 2);
+    assert.equal(diff.deletions, 1);
+    assert.equal(diff.hunks.length, 1);
+    assert.equal(diff.hunks[0].lines.some((l) => l.type === 'del' && l.text === 'b'), true);
+    assert.equal(diff.hunks[0].lines.some((l) => l.type === 'add' && l.text === 'b-edited'), true);
+    assert.equal(diff.hunks[0].lines.some((l) => l.type === 'add' && l.text === 'd'), true);
   });
 });

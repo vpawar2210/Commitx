@@ -3,211 +3,233 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>COMMITX // Version Vault</title>
+  <title>COMMITX // Offline Vault</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="grid-backdrop" aria-hidden="true"></div>
 
-  <div class="shell">
-    <!-- Top Bar -->
-    <header class="topbar">
-      <div class="brand">
+  <!-- Auth Gate (First-Run Setup or Sign In) -->
+  <div id="authScreen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
-          <h1 class="brand-title">COMMITX <span class="slash">//</span> <span class="subtitle">VERSION VAULT</span></h1>
-          <div class="meta-line">
-            <span class="meta-label">DIR</span>
-            <code id="projectDir" class="meta-value">loading...</code>
-          </div>
+          <h1 class="brand-title">COMMITX <span class="slash">//</span> <span class="cyan">VAULT</span></h1>
+          <p class="auth-sub mono">OFFLINE READ-ONLY BROWSER · 127.0.0.1</p>
         </div>
       </div>
 
-      <div class="topbar-right">
-        <div id="storageBadge" class="status-pill status-neutral">CHECKING</div>
-        <button id="refreshBtn" class="btn btn-ghost" type="button" title="Rescan workspace and store">
-          REFRESH
+      <h2 id="authHeading" class="auth-heading">Sign in to CommitX</h2>
+      <p id="authIntro" class="muted auth-desc"></p>
+
+      <div id="authError" class="alert alert-error hidden" role="alert"></div>
+
+      <form id="authForm" class="auth-form" autocomplete="off">
+        <label class="field">
+          <span class="field-label">USERNAME</span>
+          <input
+            id="authUsername"
+            name="username"
+            type="text"
+            class="input mono"
+            required
+            minlength="2"
+            maxlength="32"
+            placeholder="developer"
+            autocomplete="username"
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-label">PASSWORD</span>
+          <input
+            id="authPassword"
+            name="password"
+            type="password"
+            class="input mono"
+            required
+            minlength="6"
+            maxlength="256"
+            placeholder="At least 6 characters"
+            autocomplete="current-password"
+          />
+        </label>
+
+        <label id="authConfirmWrap" class="field hidden">
+          <span class="field-label">CONFIRM PASSWORD</span>
+          <input
+            id="authConfirm"
+            name="confirmPassword"
+            type="password"
+            class="input mono"
+            minlength="6"
+            maxlength="256"
+            placeholder="Re-enter password"
+            autocomplete="new-password"
+          />
+        </label>
+
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-full">
+          SIGN IN
         </button>
+      </form>
+
+      <p class="auth-honest mono">
+        Security note: password is hashed locally with <code>crypto.scryptSync</code> and sessions use
+        <code>HttpOnly; SameSite=Strict</code> cookies. This protects the web UI only — files stored on disk are not encrypted.
+      </p>
+    </div>
+  </div>
+
+  <!-- Authenticated Read-Only GitHub-Style Shell -->
+  <div id="appShell" class="app-shell hidden">
+    <header class="navbar">
+      <div class="nav-inner">
+        <div class="nav-left">
+          <a href="#/repos" class="nav-brand">
+            <span class="brand-mark-sm" aria-hidden="true"></span>
+            <span class="mono nav-title">COMMITX <span class="slash">//</span> <span class="cyan">VAULT</span></span>
+          </a>
+          <span class="pill pill-offline mono">OFFLINE · READ-ONLY</span>
+        </div>
+
+        <nav id="breadcrumbs" class="breadcrumbs mono" aria-label="Breadcrumb"></nav>
+
+        <div class="nav-right">
+          <span id="navUser" class="nav-user mono">@user</span>
+          <button id="logoutBtn" type="button" class="btn btn-ghost btn-sm">SIGN OUT</button>
+        </div>
       </div>
     </header>
 
-    <!-- Alert / Toast Area -->
-    <div id="bannerAlert" class="alert hidden" role="status" aria-live="polite"></div>
+    <main class="container">
+      <div id="pageAlert" class="alert hidden" role="status" aria-live="polite"></div>
 
-    <!-- Init Panel (shown when project is not yet initialized) -->
-    <section id="initPanel" class="panel hidden">
-      <div class="panel-header">
-        <h2><span class="idx">00 //</span> INITIALIZE VAULT</h2>
-        <span class="badge badge-cyan">ZERO-SETUP</span>
-      </div>
-      <p class="muted">
-        Choose where verified snapshots live. Local storage uses <code>.commitx/</code> inside the project;
-        Drive storage writes into any folder already synced by Google Drive for Desktop — no OAuth or tokens.
-      </p>
-
-      <div class="init-controls">
-        <div class="segmented" role="radiogroup" aria-label="Storage Type">
-          <button type="button" class="seg-btn active" data-storage="local">LOCAL FOLDER</button>
-          <button type="button" class="seg-btn" data-storage="drive">GOOGLE DRIVE FOLDER</button>
+      <!-- Page 1: Repositories List -->
+      <section id="viewRepos" class="view hidden">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title"><span class="idx">01 //</span> Repositories</h1>
+            <p class="muted">Local and Google Drive-synced CommitX vaults discovered on this machine.</p>
+          </div>
+          <div class="page-tools">
+            <input
+              id="repoSearch"
+              type="search"
+              class="input input-sm mono"
+              placeholder="Filter repositories..."
+              aria-label="Filter repositories"
+            />
+            <button id="refreshReposBtn" type="button" class="btn btn-ghost btn-sm">REFRESH</button>
+          </div>
         </div>
 
-        <label class="field">
-          <span id="initPathLabel" class="field-label">LOCAL STORE PATH (OPTIONAL — LEAVE BLANK FOR .commitx)</span>
-          <input id="initStorePath" type="text" class="input mono" placeholder=".commitx" autocomplete="off" />
-        </label>
+        <div id="repoList" class="repo-list"></div>
+      </section>
 
-        <div class="actions-row">
-          <button id="initSubmitBtn" class="btn btn-primary" type="button">INITIALIZE STORE</button>
+      <!-- Shared Repo Header + Sub-Navigation for Code / Commits / Diff -->
+      <section id="repoFrame" class="view hidden">
+        <div class="repo-header">
+          <div class="repo-header-top">
+            <div class="repo-title-wrap">
+              <a href="#/repos" class="back-link mono">&larr; Repos</a>
+              <h1 id="repoTitle" class="repo-title mono">--</h1>
+              <span id="repoStatePill" class="pill mono">READY</span>
+            </div>
+            <div id="repoQuotaChip" class="quota-chip mono">--</div>
+          </div>
+
+          <div id="repoPathLine" class="repo-path mono muted">--</div>
+
+          <div class="repo-tabs" role="tablist">
+            <a id="tabCode" href="#/repos" class="repo-tab" role="tab">
+              <span>Code</span>
+            </a>
+            <a id="tabCommits" href="#/repos" class="repo-tab" role="tab">
+              <span>Commits</span>
+              <span id="tabCommitBadge" class="tab-count mono">0</span>
+            </a>
+          </div>
         </div>
-      </div>
-    </section>
 
-    <!-- Main Dashboard Grid -->
-    <main id="dashboard" class="dashboard">
-      <!-- Left Column: Workspace + Push + Rule Runner -->
-      <div class="col-left">
-        <section class="panel">
-          <div class="panel-header">
-            <h2><span class="idx">01 //</span> WORKSPACE &amp; PUSH</h2>
-            <span id="storePathPill" class="meta-chip mono">--</span>
-          </div>
-
-          <div class="stat-strip">
-            <div class="stat">
-              <span class="stat-num" id="statTracked">0</span>
-              <span class="stat-label">TRACKED</span>
-            </div>
-            <div class="stat stat-add">
-              <span class="stat-num" id="statAdded">0</span>
-              <span class="stat-label">ADDED</span>
-            </div>
-            <div class="stat stat-mod">
-              <span class="stat-num" id="statModified">0</span>
-              <span class="stat-label">MODIFIED</span>
-            </div>
-            <div class="stat stat-rem">
-              <span class="stat-num" id="statRemoved">0</span>
-              <span class="stat-label">REMOVED</span>
-            </div>
-          </div>
-
-          <div id="workspaceDiff" class="diff-box">
-            <div class="empty-note">Scanning workspace...</div>
-          </div>
-
-          <div class="push-box">
-            <div class="auto-preview">
-              <span class="field-label">RULE 1 // AUTO COMMIT MESSAGE</span>
-              <code id="autoMsgPreview" class="auto-msg">No changes detected.</code>
-            </div>
-
-            <label class="field">
-              <span class="field-label">CUSTOM MESSAGE (OPTIONAL — OVERRIDES RULE)</span>
-              <input
-                id="pushMessageInput"
-                type="text"
-                class="input mono"
-                placeholder="Leave blank to use automatic rule-based message"
-                autocomplete="off"
-              />
+        <!-- Page 2: File Browser & File Viewer -->
+        <div id="viewFiles" class="subview hidden">
+          <div class="toolbar">
+            <label class="ref-picker">
+              <span class="field-label">SNAPSHOT</span>
+              <select id="refSelect" class="select mono" aria-label="Select snapshot"></select>
             </label>
+            <div id="dirBreadcrumbs" class="dir-crumbs mono"></div>
+          </div>
 
-            <div class="actions-row">
-              <button id="pushBtn" class="btn btn-primary" type="button">
-                PUSH VERIFIED SNAPSHOT
-              </button>
-              <span class="hint mono">SHA-256 verified before &amp; after write</span>
+          <div id="commitBanner" class="commit-banner hidden">
+            <div class="commit-banner-left">
+              <a id="bannerCommitLink" class="sha-pill mono" href="#/repos">-------</a>
+              <span id="bannerCommitMsg" class="commit-banner-msg mono">--</span>
             </div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <h2><span class="idx">04 //</span> RULE-BASED RUNNER</h2>
-            <span class="badge badge-dim">NO AI · 3 RULES</span>
-          </div>
-          <div id="runnerBox" class="runner-box">
-            <div class="empty-note">Evaluating project detection rules...</div>
-          </div>
-        </section>
-      </div>
-
-      <!-- Right Column: History + Snapshot Inspector / Restore -->
-      <div class="col-right">
-        <section class="panel">
-          <div class="panel-header">
-            <h2><span class="idx">02 //</span> SNAPSHOT HISTORY</h2>
-            <span id="historyCount" class="badge badge-cyan">0 SNAPSHOTS</span>
+            <div id="bannerCommitMeta" class="commit-banner-meta mono muted">--</div>
           </div>
 
-          <div id="historyList" class="history-list">
-            <div class="empty-note">History is empty. Save your first snapshot with PUSH.</div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <h2><span class="idx">03 //</span> INSPECT, DIFF &amp; TWO-PASS RESTORE</h2>
-            <span id="selectedShortId" class="badge badge-dim">NONE SELECTED</span>
+          <div id="fileTreeCard" class="card">
+            <div id="fileTreeList" class="tree-list"></div>
           </div>
 
-          <div id="inspectorEmpty" class="empty-note">
-            Select any snapshot from History to inspect its SHA-256 manifest, compare against the working folder, verify every object, or restore.
-          </div>
-
-          <div id="inspectorBody" class="hidden">
-            <dl class="kv-grid mono">
-              <dt>SNAPSHOT ID</dt>
-              <dd id="inspId" class="cyan break-all">--</dd>
-              <dt>PARENT</dt>
-              <dd id="inspParent" class="muted break-all">--</dd>
-              <dt>TIMESTAMP</dt>
-              <dd id="inspTime">--</dd>
-              <dt>MESSAGE</dt>
-              <dd id="inspMessage">--</dd>
-            </dl>
-
-            <div class="inspector-actions">
-              <button id="verifyBtn" class="btn btn-outline" type="button">VERIFY SHA-256</button>
-              <button id="restoreBtn" class="btn btn-danger-outline" type="button">TWO-PASS RESTORE</button>
-            </div>
-
-            <div id="restoreConfirmBar" class="confirm-bar hidden">
-              <div class="confirm-text">
-                <strong>Confirm Two-Pass Restore:</strong> Pass 1 checks every stored object's SHA-256 hash. Pass 2 replaces working files only if all hashes pass.
+          <!-- Inline Read-Only File Viewer -->
+          <div id="fileViewerCard" class="card hidden">
+            <div class="viewer-head">
+              <div class="viewer-path-wrap">
+                <button id="backToTreeBtn" type="button" class="btn btn-ghost btn-sm">&larr; Back</button>
+                <code id="viewerPath" class="viewer-path mono">--</code>
               </div>
-              <div class="confirm-btns">
-                <button id="confirmRestoreYes" class="btn btn-danger" type="button">VERIFY &amp; RESTORE</button>
-                <button id="confirmRestoreNo" class="btn btn-ghost" type="button">CANCEL</button>
+              <div class="viewer-meta mono">
+                <span id="viewerSize">--</span>
+                <span id="viewerHash" class="cyan">--</span>
+                <span class="pill pill-ok">SHA-256 VERIFIED</span>
+              </div>
+            </div>
+            <div id="viewerBody" class="viewer-body"></div>
+          </div>
+        </div>
+
+        <!-- Page 3: Commit History -->
+        <div id="viewCommits" class="subview hidden">
+          <div id="commitHistoryList" class="commit-list"></div>
+        </div>
+
+        <!-- Page 4: Commit Detail & Diff View -->
+        <div id="viewCommitDetail" class="subview hidden">
+          <div class="commit-detail-card card">
+            <div class="commit-detail-top">
+              <div>
+                <h2 id="diffCommitMsg" class="diff-commit-title">--</h2>
+                <div class="commit-detail-meta mono muted">
+                  <span id="diffCommitTime">--</span>
+                  <span>&middot;</span>
+                  <span id="diffCommitParentWrap">parent: <span id="diffCommitParent">--</span></span>
+                </div>
+              </div>
+              <div class="commit-detail-actions">
+                <a id="diffBrowseFilesBtn" class="btn btn-outline btn-sm" href="#/repos">BROWSE FILES</a>
               </div>
             </div>
 
-            <div id="verifyBanner" class="verify-banner hidden"></div>
-
-            <div class="tabs" role="tablist">
-              <button type="button" class="tab active" data-tab="manifest">MANIFEST FILES</button>
-              <button type="button" class="tab" data-tab="diff">DIFF VS FOLDER</button>
+            <div class="commit-sha-bar mono">
+              <span class="muted">SHA-256</span>
+              <code id="diffCommitFullSha" class="cyan break-all">--</code>
             </div>
 
-            <div id="tabManifest" class="tab-panel"></div>
-            <div id="tabDiff" class="tab-panel hidden"></div>
+            <div id="diffStatsBar" class="diff-stats-bar mono"></div>
           </div>
-        </section>
-      </div>
+
+          <div id="diffFilesContainer" class="diff-files"></div>
+        </div>
+      </section>
     </main>
 
-    <!-- Bottom Terminal Log -->
-    <section class="panel log-panel">
-      <div class="panel-header">
-        <h2><span class="idx">05 //</span> VAULT EVENT STREAM</h2>
-        <button id="clearLogBtn" class="btn btn-ghost btn-xs" type="button">CLEAR</button>
-      </div>
-      <div id="eventLog" class="event-log mono"></div>
-    </section>
-
     <footer class="footer mono">
-      <span>COMMITX // ZERO-DEPENDENCY CONTENT-ADDRESSED VAULT</span>
-      <span>PRECISION LANE · SHA-256 VERIFIED · LOCALHOST ONLY</span>
+      <span>COMMITX // OFFLINE READ-ONLY VAULT (127.0.0.1)</span>
+      <span>ZERO CDN · ZERO TELEMETRY · SHA-256 VERIFIED</span>
     </footer>
   </div>
 
