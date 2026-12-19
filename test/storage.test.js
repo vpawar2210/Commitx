@@ -1,4 +1,4 @@
-import { describe, it, afterEach } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,7 @@ import {
 } from '../src/storage.js';
 
 const tempDirs = [];
+let prevCommitxHome;
 
 function makeTempDir(prefix = 'commitx-storage-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,7 +23,17 @@ function makeTempDir(prefix = 'commitx-storage-') {
   return dir;
 }
 
+beforeEach(() => {
+  prevCommitxHome = process.env.COMMITX_HOME;
+  process.env.COMMITX_HOME = makeTempDir('commitx-home-');
+});
+
 afterEach(() => {
+  if (prevCommitxHome === undefined) {
+    delete process.env.COMMITX_HOME;
+  } else {
+    process.env.COMMITX_HOME = prevCommitxHome;
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     fs.rmSync(dir, { recursive: true, force: true });
