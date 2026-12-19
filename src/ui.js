@@ -159,6 +159,7 @@ export function createUI(options = {}) {
       ['diff <id> [id2]', 'Compare snapshot with folder (or two snapshots)'],
       ['restore <id>', 'Verify all hashes and restore exact snapshot files'],
       ['run', 'Detect project type by rules and run after Enter'],
+      ['web [port]', 'Open optional local web vault UI (reuses same engine)'],
       ['help', 'Show this command list'],
       ['exit', 'Close CommitX prompt'],
     ];

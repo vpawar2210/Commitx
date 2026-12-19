@@ -54,13 +54,18 @@ commitx diff <id>
 commitx diff <id1> <id2>
 commitx restore <id>
 commitx run
+commitx web
 ```
+
+### Optional Local Web Vault (Reuses the Same Engine)
+
+Run `commitx web` (or `npm run ui`) in any project folder to open the localhost-only (`127.0.0.1:4173`) cyberpunk web vault UI backed by `node:http` and the exact same `CommitXEngine` — zero outside packages, works 100% offline.
 
 ---
 
 ## Running the Test Suite
 
-One command runs all **65 tests** across 8 suites using Node's built-in test runner:
+One command runs all **68 tests** across 9 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -93,6 +98,8 @@ commitx/
   src/storage.js    MemoryStorage, FolderStorage (local & Drive), DiskWorkspace, atomic writes
   src/rules.js      Path safety, ignore list, auto commit message, ordered project detection
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
+  src/web.js        Optional localhost HTTP API reusing the same CommitXEngine (node:http)
+  web/              Offline cyberpunk HTML/CSS/JS frontend dashboard
   test/             Automated test suites for node --test
 ```
 
@@ -165,6 +172,7 @@ Every claim below is backed by an automated test in `test/` executed by `npm tes
 | `run` | Broken JSON or missing `scripts.start` in `package.json` | Falls through safely to `index.html` / `main.py` | `test/rules.test.js` |
 | `run` | Folder names with spaces or quotes | Command arguments kept strictly separate with `shell: false` | `test/rules.test.js`, `test/cli.test.js` |
 | `ui` / `cli` | `NO_COLOR`, piped output, unknown commands, unclosed quotes | Zero ANSI codes when disabled; clean errors, exit code 1, zero raw stack traces | `test/ui.test.js`, `test/cli.test.js` |
+| `web` | Static path traversal (`/../package.json`), malformed JSON, corrupted objects via HTTP API | Whitelisted static files only (404 on traversal); 400 on bad JSON/IDs; 422 on corruption without touching files | `test/web.test.js` |
 
 ---
 

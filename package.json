@@ -11,7 +11,8 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "ui": "node src/web.js"
   },
   "keywords": [
     "version-control",

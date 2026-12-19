@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COMMITX // Version Vault</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="grid-backdrop" aria-hidden="true"></div>
+
+  <div class="shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand-title">COMMITX <span class="slash">//</span> <span class="subtitle">VERSION VAULT</span></h1>
+          <div class="meta-line">
+            <span class="meta-label">DIR</span>
+            <code id="projectDir" class="meta-value">loading...</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="storageBadge" class="status-pill status-neutral">CHECKING</div>
+        <button id="refreshBtn" class="btn btn-ghost" type="button" title="Rescan workspace and store">
+          REFRESH
+        </button>
+      </div>
+    </header>
+
+    <!-- Alert / Toast Area -->
+    <div id="bannerAlert" class="alert hidden" role="status" aria-live="polite"></div>
+
+    <!-- Init Panel (shown when project is not yet initialized) -->
+    <section id="initPanel" class="panel hidden">
+      <div class="panel-header">
+        <h2><span class="idx">00 //</span> INITIALIZE VAULT</h2>
+        <span class="badge badge-cyan">ZERO-SETUP</span>
+      </div>
+      <p class="muted">
+        Choose where verified snapshots live. Local storage uses <code>.commitx/</code> inside the project;
+        Drive storage writes into any folder already synced by Google Drive for Desktop — no OAuth or tokens.
+      </p>
+
+      <div class="init-controls">
+        <div class="segmented" role="radiogroup" aria-label="Storage Type">
+          <button type="button" class="seg-btn active" data-storage="local">LOCAL FOLDER</button>
+          <button type="button" class="seg-btn" data-storage="drive">GOOGLE DRIVE FOLDER</button>
+        </div>
+
+        <label class="field">
+          <span id="initPathLabel" class="field-label">LOCAL STORE PATH (OPTIONAL — LEAVE BLANK FOR .commitx)</span>
+          <input id="initStorePath" type="text" class="input mono" placeholder=".commitx" autocomplete="off" />
+        </label>
+
+        <div class="actions-row">
+          <button id="initSubmitBtn" class="btn btn-primary" type="button">INITIALIZE STORE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Dashboard Grid -->
+    <main id="dashboard" class="dashboard">
+      <!-- Left Column: Workspace + Push + Rule Runner -->
+      <div class="col-left">
+        <section class="panel">
+          <div class="panel-header">
+            <h2><span class="idx">01 //</span> WORKSPACE &amp; PUSH</h2>
+            <span id="storePathPill" class="meta-chip mono">--</span>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat">
+              <span class="stat-num" id="statTracked">0</span>
+              <span class="stat-label">TRACKED</span>
+            </div>
+            <div class="stat stat-add">
+              <span class="stat-num" id="statAdded">0</span>
+              <span class="stat-label">ADDED</span>
+            </div>
+            <div class="stat stat-mod">
+              <span class="stat-num" id="statModified">0</span>
+              <span class="stat-label">MODIFIED</span>
+            </div>
+            <div class="stat stat-rem">
+              <span class="stat-num" id="statRemoved">0</span>
+              <span class="stat-label">REMOVED</span>
+            </div>
+          </div>
+
+          <div id="workspaceDiff" class="diff-box">
+            <div class="empty-note">Scanning workspace...</div>
+          </div>
+
+          <div class="push-box">
+            <div class="auto-preview">
+              <span class="field-label">RULE 1 // AUTO COMMIT MESSAGE</span>
+              <code id="autoMsgPreview" class="auto-msg">No changes detected.</code>
+            </div>
+
+            <label class="field">
+              <span class="field-label">CUSTOM MESSAGE (OPTIONAL — OVERRIDES RULE)</span>
+              <input
+                id="pushMessageInput"
+                type="text"
+                class="input mono"
+                placeholder="Leave blank to use automatic rule-based message"
+                autocomplete="off"
+              />
+            </label>
+
+            <div class="actions-row">
+              <button id="pushBtn" class="btn btn-primary" type="button">
+                PUSH VERIFIED SNAPSHOT
+              </button>
+              <span class="hint mono">SHA-256 verified before &amp; after write</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2><span class="idx">04 //</span> RULE-BASED RUNNER</h2>
+            <span class="badge badge-dim">NO AI · 3 RULES</span>
+          </div>
+          <div id="runnerBox" class="runner-box">
+            <div class="empty-note">Evaluating project detection rules...</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: History + Snapshot Inspector / Restore -->
+      <div class="col-right">
+        <section class="panel">
+          <div class="panel-header">
+            <h2><span class="idx">02 //</span> SNAPSHOT HISTORY</h2>
+            <span id="historyCount" class="badge badge-cyan">0 SNAPSHOTS</span>
+          </div>
+
+          <div id="historyList" class="history-list">
+            <div class="empty-note">History is empty. Save your first snapshot with PUSH.</div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2><span class="idx">03 //</span> INSPECT, DIFF &amp; TWO-PASS RESTORE</h2>
+            <span id="selectedShortId" class="badge badge-dim">NONE SELECTED</span>
+          </div>
+
+          <div id="inspectorEmpty" class="empty-note">
+            Select any snapshot from History to inspect its SHA-256 manifest, compare against the working folder, verify every object, or restore.
+          </div>
+
+          <div id="inspectorBody" class="hidden">
+            <dl class="kv-grid mono">
+              <dt>SNAPSHOT ID</dt>
+              <dd id="inspId" class="cyan break-all">--</dd>
+              <dt>PARENT</dt>
+              <dd id="inspParent" class="muted break-all">--</dd>
+              <dt>TIMESTAMP</dt>
+              <dd id="inspTime">--</dd>
+              <dt>MESSAGE</dt>
+              <dd id="inspMessage">--</dd>
+            </dl>
+
+            <div class="inspector-actions">
+              <button id="verifyBtn" class="btn btn-outline" type="button">VERIFY SHA-256</button>
+              <button id="restoreBtn" class="btn btn-danger-outline" type="button">TWO-PASS RESTORE</button>
+            </div>
+
+            <div id="restoreConfirmBar" class="confirm-bar hidden">
+              <div class="confirm-text">
+                <strong>Confirm Two-Pass Restore:</strong> Pass 1 checks every stored object's SHA-256 hash. Pass 2 replaces working files only if all hashes pass.
+              </div>
+              <div class="confirm-btns">
+                <button id="confirmRestoreYes" class="btn btn-danger" type="button">VERIFY &amp; RESTORE</button>
+                <button id="confirmRestoreNo" class="btn btn-ghost" type="button">CANCEL</button>
+              </div>
+            </div>
+
+            <div id="verifyBanner" class="verify-banner hidden"></div>
+
+            <div class="tabs" role="tablist">
+              <button type="button" class="tab active" data-tab="manifest">MANIFEST FILES</button>
+              <button type="button" class="tab" data-tab="diff">DIFF VS FOLDER</button>
+            </div>
+
+            <div id="tabManifest" class="tab-panel"></div>
+            <div id="tabDiff" class="tab-panel hidden"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Bottom Terminal Log -->
+    <section class="panel log-panel">
+      <div class="panel-header">
+        <h2><span class="idx">05 //</span> VAULT EVENT STREAM</h2>
+        <button id="clearLogBtn" class="btn btn-ghost btn-xs" type="button">CLEAR</button>
+      </div>
+      <div id="eventLog" class="event-log mono"></div>
+    </section>
+
+    <footer class="footer mono">
+      <span>COMMITX // ZERO-DEPENDENCY CONTENT-ADDRESSED VAULT</span>
+      <span>PRECISION LANE · SHA-256 VERIFIED · LOCALHOST ONLY</span>
+    </footer>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

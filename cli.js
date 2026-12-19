@@ -16,6 +16,7 @@ import { CommitXError } from './src/engine.js';
 import { initProject, loadProject, getConfigPath } from './src/storage.js';
 import { detectProject, describeStorageState } from './src/rules.js';
 import { createUI } from './src/ui.js';
+import { startWebServer } from './src/web.js';
 
 const VERSION = '1.0.0';
 
@@ -445,6 +446,35 @@ export async function executeCommand(cmd, args, ctx) {
           errOut(ui.error(detail, 'RUN_FAILED'));
           return runResult.code || 1;
         }
+        return 0;
+      }
+
+      case 'web':
+      case 'ui': {
+        out(ui.section(stepNumber, 'WEB VAULT'));
+        const port = args[0] ? Number(args[0]) : 4173;
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          throw new CommitXError(
+            'INVALID_COMMAND',
+            `Invalid port "${args[0]}". Expected a port number between 0 and 65535.`
+          );
+        }
+        const { server, url } = await startWebServer({ projectDir, port });
+        out(ui.ok(`CommitX Web Vault running at ${url}`));
+        out(ui.info(`Project folder: ${projectDir}`));
+        out(ui.info('Press Enter (or Ctrl+C) to stop the local web server.'));
+
+        await new Promise((resolve) => {
+          const onSigInt = () => {
+            server.close(() => resolve());
+          };
+          process.once('SIGINT', onSigInt);
+          ask('').then(() => {
+            process.off('SIGINT', onSigInt);
+            server.close(() => resolve());
+          });
+        });
+        out(ui.info('Web server stopped.'));
         return 0;
       }
 
