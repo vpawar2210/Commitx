@@ -2,7 +2,8 @@
  * CommitX deterministic rules (no AI anywhere):
  *  - Path safety validation & ignore rules
  *  - Rule 1: Automatic commit message generation from diff
- *  - Rule 2: Ordered project detection & safe argument-list run spec
+ *  - Rule 2: Ordered project detection (Node, HTML, Python, Go, Rust, Makefile)
+ *            with safe argument lists (`shell: false`)
  *  - Rule 3: Safe backup state evaluation
  */
 
@@ -26,6 +27,15 @@ export const DEFAULT_IGNORES = Object.freeze([
   'venv',
   '.DS_Store',
   'Thumbs.db',
+]);
+
+export const SUPPORTED_PROJECT_CHECKS = Object.freeze([
+  'package.json (with start script) -> npm start (runs npm install first if node_modules is missing)',
+  'index.html -> open in default browser',
+  'main.py / app.py -> python main.py',
+  'go.mod / main.go -> go run .',
+  'Cargo.toml -> cargo run',
+  'Makefile -> make',
 ]);
 
 /**
@@ -140,54 +150,83 @@ function isRegularFile(filePath) {
   }
 }
 
-function buildNpmStartInvocation(platform, execPath) {
+function isDirectory(dirPath) {
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function buildNpmInvocation(npmSubcommand, platform, execPath) {
   if (platform === 'win32') {
     const npmCli = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     if (isRegularFile(npmCli)) {
-      return { command: execPath, args: [npmCli, 'start'] };
+      return { command: execPath, args: [npmCli, npmSubcommand] };
     }
   }
-  return { command: 'npm', args: ['start'] };
+  return { command: 'npm', args: [npmSubcommand] };
 }
 
-function buildBrowserOpenInvocation(indexHtmlPath, platform) {
+/**
+ * Builds a safe (`shell: false`) OS invocation to open a file or localhost URL
+ * in the system's default browser.
+ */
+export function buildOpenUrlInvocation(targetUrlOrPath, platform = process.platform) {
   if (platform === 'win32') {
-    // rundll32.exe is a native PE binary (no shell, no cmd.exe parsing)
-    // and pathToFileURL encodes spaces/quotes safely into a file:// URL.
+    const target = /^https?:\/\//i.test(targetUrlOrPath)
+      ? targetUrlOrPath
+      : pathToFileURL(targetUrlOrPath).href;
+    // rundll32.exe is a native PE binary (no cmd.exe shell parsing)
     return {
       command: 'rundll32.exe',
-      args: ['url.dll,FileProtocolHandler', pathToFileURL(indexHtmlPath).href],
+      args: ['url.dll,FileProtocolHandler', target],
+      shell: false,
     };
   }
   if (platform === 'darwin') {
     return {
       command: 'open',
-      args: [indexHtmlPath],
+      args: [targetUrlOrPath],
+      shell: false,
     };
   }
   return {
     command: 'xdg-open',
-    args: [indexHtmlPath],
+    args: [targetUrlOrPath],
+    shell: false,
   };
+}
+
+function packageDeclaresDependencies(pkg) {
+  const deps = pkg?.dependencies && typeof pkg.dependencies === 'object' ? Object.keys(pkg.dependencies) : [];
+  const devDeps =
+    pkg?.devDependencies && typeof pkg.devDependencies === 'object'
+      ? Object.keys(pkg.devDependencies)
+      : [];
+  return deps.length > 0 || devDeps.length > 0;
 }
 
 /**
  * Rule 2 — Ordered project detection. First match wins:
  *   1. package.json with a non-empty `scripts.start` -> npm start
+ *      (installs packages first via `npm install` if dependencies exist & node_modules is missing)
  *   2. index.html -> open in default browser
- *   3. main.py -> python main.py
- *   4. Nothing matches -> null
+ *   3. main.py / app.py -> python <script>
+ *   4. go.mod / main.go -> go run . / go run main.go
+ *   5. Cargo.toml -> cargo run
+ *   6. Makefile / makefile -> make
+ *   7. Nothing matches -> null
  *
- * Always returns separate `{ command, args, cwd, shell: false }` — NEVER a
- * shell-joined command string, so spaces or quotes in folder/file names cannot
- * inject extra commands.
+ * Always returns separate `{ command, args, cwd, shell: false }` and `steps[]`
+ * — NEVER a shell-joined command string, so spaces or quotes cannot inject commands.
  */
 export function detectProject(projectDir, options = {}) {
   const resolvedDir = path.resolve(projectDir);
   const platform = options.platform ?? process.platform;
   const execPath = options.execPath ?? process.execPath;
 
-  // Rule 1: package.json with a start script
+  // Rule 1: Node (package.json with a start script)
   const pkgPath = path.join(resolvedDir, 'package.json');
   if (isRegularFile(pkgPath)) {
     try {
@@ -200,15 +239,41 @@ export function detectProject(projectDir, options = {}) {
         typeof pkg.scripts.start === 'string' &&
         pkg.scripts.start.trim().length > 0
       ) {
-        const inv = buildNpmStartInvocation(platform, execPath);
-        return {
-          type: 'node',
-          rule: 'package.json (start script)',
-          command: inv.command,
-          args: inv.args,
+        const startInv = buildNpmInvocation('start', platform, execPath);
+        const needsInstall =
+          packageDeclaresDependencies(pkg) && !isDirectory(path.join(resolvedDir, 'node_modules'));
+
+        const steps = [];
+        if (needsInstall) {
+          const installInv = buildNpmInvocation('install', platform, execPath);
+          steps.push({
+            command: installInv.command,
+            args: installInv.args,
+            cwd: resolvedDir,
+            shell: false,
+            displayCommand: 'npm install',
+          });
+        }
+        steps.push({
+          command: startInv.command,
+          args: startInv.args,
           cwd: resolvedDir,
           shell: false,
           displayCommand: 'npm start',
+        });
+
+        return {
+          type: 'node',
+          rule: needsInstall
+            ? 'package.json (start script, missing node_modules)'
+            : 'package.json (start script)',
+          command: startInv.command,
+          args: startInv.args,
+          cwd: resolvedDir,
+          shell: false,
+          needsInstall,
+          steps,
+          displayCommand: needsInstall ? 'npm install && npm start' : 'npm start',
         };
       }
     } catch {
@@ -216,10 +281,11 @@ export function detectProject(projectDir, options = {}) {
     }
   }
 
-  // Rule 2: index.html
+  // Rule 2: Static HTML (index.html)
   const indexPath = path.join(resolvedDir, 'index.html');
   if (isRegularFile(indexPath)) {
-    const inv = buildBrowserOpenInvocation(indexPath, platform);
+    const inv = buildOpenUrlInvocation(indexPath, platform);
+    const displayCommand = `open ${indexPath} (default browser)`;
     return {
       type: 'html',
       rule: 'index.html',
@@ -227,25 +293,95 @@ export function detectProject(projectDir, options = {}) {
       args: inv.args,
       cwd: resolvedDir,
       shell: false,
-      displayCommand: `open ${indexPath} (default browser)`,
+      needsInstall: false,
+      steps: [{ command: inv.command, args: inv.args, cwd: resolvedDir, shell: false, displayCommand }],
+      displayCommand,
     };
   }
 
-  // Rule 3: main.py
-  const mainPyPath = path.join(resolvedDir, 'main.py');
-  if (isRegularFile(mainPyPath)) {
+  // Rule 3: Python (main.py or app.py)
+  for (const pyName of ['main.py', 'app.py']) {
+    const pyPath = path.join(resolvedDir, pyName);
+    if (isRegularFile(pyPath)) {
+      const displayCommand = `python ${pyName}`;
+      return {
+        type: 'python',
+        rule: pyName,
+        command: 'python',
+        args: [pyPath],
+        cwd: resolvedDir,
+        shell: false,
+        needsInstall: false,
+        steps: [{ command: 'python', args: [pyPath], cwd: resolvedDir, shell: false, displayCommand }],
+        displayCommand,
+      };
+    }
+  }
+
+  // Rule 4: Go (go.mod or main.go)
+  const goModPath = path.join(resolvedDir, 'go.mod');
+  if (isRegularFile(goModPath)) {
     return {
-      type: 'python',
-      rule: 'main.py',
-      command: 'python',
-      args: [mainPyPath],
+      type: 'go',
+      rule: 'go.mod',
+      command: 'go',
+      args: ['run', '.'],
       cwd: resolvedDir,
       shell: false,
-      displayCommand: 'python main.py',
+      needsInstall: false,
+      steps: [{ command: 'go', args: ['run', '.'], cwd: resolvedDir, shell: false, displayCommand: 'go run .' }],
+      displayCommand: 'go run .',
+    };
+  }
+  const mainGoPath = path.join(resolvedDir, 'main.go');
+  if (isRegularFile(mainGoPath)) {
+    return {
+      type: 'go',
+      rule: 'main.go',
+      command: 'go',
+      args: ['run', mainGoPath],
+      cwd: resolvedDir,
+      shell: false,
+      needsInstall: false,
+      steps: [{ command: 'go', args: ['run', mainGoPath], cwd: resolvedDir, shell: false, displayCommand: 'go run main.go' }],
+      displayCommand: 'go run main.go',
     };
   }
 
-  // Rule 4: No known project type
+  // Rule 5: Rust (Cargo.toml)
+  const cargoPath = path.join(resolvedDir, 'Cargo.toml');
+  if (isRegularFile(cargoPath)) {
+    return {
+      type: 'rust',
+      rule: 'Cargo.toml',
+      command: 'cargo',
+      args: ['run'],
+      cwd: resolvedDir,
+      shell: false,
+      needsInstall: false,
+      steps: [{ command: 'cargo', args: ['run'], cwd: resolvedDir, shell: false, displayCommand: 'cargo run' }],
+      displayCommand: 'cargo run',
+    };
+  }
+
+  // Rule 6: Makefile
+  for (const makeName of ['Makefile', 'makefile']) {
+    if (isRegularFile(path.join(resolvedDir, makeName))) {
+      return {
+        type: 'makefile',
+        rule: makeName,
+        command: 'make',
+        args: [],
+        cwd: resolvedDir,
+        shell: false,
+        needsInstall: false,
+        steps: [{ command: 'make', args: [], cwd: resolvedDir, shell: false, displayCommand: 'make' }],
+        displayCommand: 'make',
+      };
+    }
+  }
+
+  // Rule 7: No known project type
   return null;
 }
 

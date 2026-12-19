@@ -156,6 +156,74 @@ describe('Rule 2: Project detection and safe run arguments', () => {
     assert.match(htmlWin.args[1], /^file:\/\/\//);
     assert.equal(htmlWin.args[1].includes(' '), false); // spaces percent-encoded in URL
   });
+
+  it('adds npm install step before npm start when Node dependencies exist and node_modules is missing', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'with-deps',
+        scripts: { start: 'node index.js' },
+        dependencies: { example: '^1.0.0' },
+      })
+    );
+
+    const missingModules = detectProject(dir, { platform: 'linux' });
+    assert.equal(missingModules.type, 'node');
+    assert.equal(missingModules.needsInstall, true);
+    assert.equal(missingModules.steps.length, 2);
+    assert.deepEqual(missingModules.steps[0].args, ['install']);
+    assert.deepEqual(missingModules.steps[1].args, ['start']);
+    assert.equal(missingModules.steps[0].shell, false);
+    assert.equal(missingModules.steps[1].shell, false);
+
+    // Once node_modules exists, skips npm install
+    fs.mkdirSync(path.join(dir, 'node_modules'));
+    const hasModules = detectProject(dir, { platform: 'linux' });
+    assert.equal(hasModules.needsInstall, false);
+    assert.equal(hasModules.steps.length, 1);
+    assert.deepEqual(hasModules.steps[0].args, ['start']);
+  });
+
+  it('detects Go (go.mod / main.go), Rust (Cargo.toml), Makefile, and Python app.py', () => {
+    const goModDir = makeTempDir();
+    fs.writeFileSync(path.join(goModDir, 'go.mod'), 'module demo\n');
+    const go1 = detectProject(goModDir);
+    assert.equal(go1.type, 'go');
+    assert.equal(go1.command, 'go');
+    assert.deepEqual(go1.args, ['run', '.']);
+    assert.equal(go1.shell, false);
+
+    const goMainDir = makeTempDir();
+    fs.writeFileSync(path.join(goMainDir, 'main.go'), 'package main\n');
+    const go2 = detectProject(goMainDir);
+    assert.equal(go2.type, 'go');
+    assert.equal(go2.command, 'go');
+    assert.deepEqual(go2.args, ['run', path.join(goMainDir, 'main.go')]);
+
+    const rustDir = makeTempDir();
+    fs.writeFileSync(path.join(rustDir, 'Cargo.toml'), '[package]\nname = "demo"\n');
+    const rust = detectProject(rustDir);
+    assert.equal(rust.type, 'rust');
+    assert.equal(rust.command, 'cargo');
+    assert.deepEqual(rust.args, ['run']);
+    assert.equal(rust.shell, false);
+
+    const makeDir = makeTempDir();
+    fs.writeFileSync(path.join(makeDir, 'Makefile'), 'all:\n\techo ok\n');
+    const mk = detectProject(makeDir);
+    assert.equal(mk.type, 'makefile');
+    assert.equal(mk.command, 'make');
+    assert.deepEqual(mk.args, []);
+    assert.equal(mk.shell, false);
+
+    const appPyDir = makeTempDir();
+    fs.writeFileSync(path.join(appPyDir, 'app.py'), 'print("ok")\n');
+    const py = detectProject(appPyDir);
+    assert.equal(py.type, 'python');
+    assert.equal(py.command, 'python');
+    assert.deepEqual(py.args, [path.join(appPyDir, 'app.py')]);
+  });
 });
 
 describe('Path validation, ignore rules, and storage state description', () => {
