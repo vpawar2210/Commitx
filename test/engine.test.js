@@ -510,4 +510,45 @@ describe('CommitXEngine (memory adapter)', () => {
       removed: ['b.txt'],
     });
   });
+
+  it('refuses restore if a crafted manifest with a valid hash contains a traversal path', () => {
+    const storage = new MemoryStorage();
+    const evilHash = sha256(Buffer.from('pwned'));
+    storage.put(evilHash, Buffer.from('pwned'));
+
+    const evilPayload = {
+      version: 1,
+      parent: null,
+      timestamp: '2026-12-19T18:00:00.000Z',
+      message: 'crafted hostile manifest',
+      files: { '../escape.txt': evilHash },
+    };
+    const evilId = computeSnapshotId(evilPayload);
+    storage.writeSnapshot(evilId, { id: evilId, ...evilPayload });
+
+    const engine = new CommitXEngine(storage, { lastSeenSnapshotId: evilId });
+    const workspace = new MemoryWorkspace({ 'safe.txt': 'untouched' });
+
+    assert.throws(
+      () => engine.restore(evilId, workspace),
+      (err) => err instanceof CommitXError && err.code === 'CORRUPTED_SNAPSHOT'
+    );
+    assert.equal(workspace.scan().get('safe.txt').toString('utf8'), 'untouched');
+  });
+
+  it('handles filenames matching Object.prototype keys safely (constructor, toString)', () => {
+    const storage = new MemoryStorage();
+    const engine = new CommitXEngine(storage);
+    const workspace = new MemoryWorkspace({
+      toString: 'content-1',
+      constructor: 'content-2',
+    });
+
+    const s1 = engine.push(workspace.scan()).snapshot;
+    workspace.apply(new Map());
+    engine.restore(s1.id, workspace);
+
+    assert.equal(workspace.scan().get('toString').toString('utf8'), 'content-1');
+    assert.equal(workspace.scan().get('constructor').toString('utf8'), 'content-2');
+  });
 });

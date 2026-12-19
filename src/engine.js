@@ -558,6 +558,27 @@ export class CommitXEngine {
       }
     }
 
+    // Verify every object referenced by the new snapshot BEFORE writing the manifest
+    // so a corrupted or missing object can never produce a broken snapshot.
+    for (const [filePath, expectedHash] of Object.entries(currentHashes)) {
+      const bytes = this.storage.get(expectedHash);
+      if (bytes === null || bytes === undefined) {
+        throw new CommitXError(
+          'MISSING_OBJECT',
+          `Stored object is missing for "${filePath}" (${expectedHash.slice(0, 12)}).`,
+          { filePath, expectedHash }
+        );
+      }
+      const actualHash = sha256(bytes);
+      if (actualHash !== expectedHash) {
+        throw new CommitXError(
+          'CORRUPTED_OBJECT',
+          `Stored object failed verification for "${filePath}" (${expectedHash.slice(0, 12)}).`,
+          { filePath, expectedHash, actualHash }
+        );
+      }
+    }
+
     const customMessage =
       typeof options.message === 'string' && options.message.trim().length > 0
         ? options.message.trim()
@@ -576,8 +597,9 @@ export class CommitXEngine {
 
     this.storage.writeSnapshot(id, fullManifest);
 
-    // Verify the saved snapshot and all its objects before confirming success
-    this.verifySnapshot(id);
+    // Re-read and verify the written snapshot manifest
+    const written = this.storage.readSnapshot(id);
+    verifySnapshotManifest(written, id);
 
     this.lastSeenSnapshotId = id;
     if (typeof this.onStateChange === 'function') {
