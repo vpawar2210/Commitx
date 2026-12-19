@@ -1,12 +1,14 @@
 /**
- * CommitX deterministic rules:
+ * CommitX deterministic rules (no AI anywhere):
  *  - Path safety validation & ignore rules
  *  - Rule 1: Automatic commit message generation from diff
- *  - Rule 2: Project type detection & safe run command construction (expanded in rules step)
+ *  - Rule 2: Ordered project detection & safe argument-list run spec
  *  - Rule 3: Safe backup state evaluation
- *
- * Every decision is an explicit, deterministic rule with no AI models.
  */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_IGNORES = Object.freeze([
   '.commitx',
@@ -128,4 +130,137 @@ export function buildAutoMessage(diff, maxListed = 5) {
   const shown = entries.slice(0, maxListed).join(', ');
   const remaining = total - maxListed;
   return `[auto] ${total} ${noun}: ${shown}, +${remaining} more`;
+}
+
+function isRegularFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function buildNpmStartInvocation(platform, execPath) {
+  if (platform === 'win32') {
+    const npmCli = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (isRegularFile(npmCli)) {
+      return { command: execPath, args: [npmCli, 'start'] };
+    }
+  }
+  return { command: 'npm', args: ['start'] };
+}
+
+function buildBrowserOpenInvocation(indexHtmlPath, platform) {
+  if (platform === 'win32') {
+    // rundll32.exe is a native PE binary (no shell, no cmd.exe parsing)
+    // and pathToFileURL encodes spaces/quotes safely into a file:// URL.
+    return {
+      command: 'rundll32.exe',
+      args: ['url.dll,FileProtocolHandler', pathToFileURL(indexHtmlPath).href],
+    };
+  }
+  if (platform === 'darwin') {
+    return {
+      command: 'open',
+      args: [indexHtmlPath],
+    };
+  }
+  return {
+    command: 'xdg-open',
+    args: [indexHtmlPath],
+  };
+}
+
+/**
+ * Rule 2 — Ordered project detection. First match wins:
+ *   1. package.json with a non-empty `scripts.start` -> npm start
+ *   2. index.html -> open in default browser
+ *   3. main.py -> python main.py
+ *   4. Nothing matches -> null
+ *
+ * Always returns separate `{ command, args, cwd, shell: false }` — NEVER a
+ * shell-joined command string, so spaces or quotes in folder/file names cannot
+ * inject extra commands.
+ */
+export function detectProject(projectDir, options = {}) {
+  const resolvedDir = path.resolve(projectDir);
+  const platform = options.platform ?? process.platform;
+  const execPath = options.execPath ?? process.execPath;
+
+  // Rule 1: package.json with a start script
+  const pkgPath = path.join(resolvedDir, 'package.json');
+  if (isRegularFile(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (
+        pkg &&
+        typeof pkg === 'object' &&
+        pkg.scripts &&
+        typeof pkg.scripts === 'object' &&
+        typeof pkg.scripts.start === 'string' &&
+        pkg.scripts.start.trim().length > 0
+      ) {
+        const inv = buildNpmStartInvocation(platform, execPath);
+        return {
+          type: 'node',
+          rule: 'package.json (start script)',
+          command: inv.command,
+          args: inv.args,
+          cwd: resolvedDir,
+          shell: false,
+          displayCommand: 'npm start',
+        };
+      }
+    } catch {
+      // Invalid package.json falls through safely to subsequent rules
+    }
+  }
+
+  // Rule 2: index.html
+  const indexPath = path.join(resolvedDir, 'index.html');
+  if (isRegularFile(indexPath)) {
+    const inv = buildBrowserOpenInvocation(indexPath, platform);
+    return {
+      type: 'html',
+      rule: 'index.html',
+      command: inv.command,
+      args: inv.args,
+      cwd: resolvedDir,
+      shell: false,
+      displayCommand: `open ${indexPath} (default browser)`,
+    };
+  }
+
+  // Rule 3: main.py
+  const mainPyPath = path.join(resolvedDir, 'main.py');
+  if (isRegularFile(mainPyPath)) {
+    return {
+      type: 'python',
+      rule: 'main.py',
+      command: 'python',
+      args: [mainPyPath],
+      cwd: resolvedDir,
+      shell: false,
+      displayCommand: 'python main.py',
+    };
+  }
+
+  // Rule 4: No known project type
+  return null;
+}
+
+/**
+ * Rule 3 — Safe backup state helper for readable reporting.
+ */
+export function describeStorageState(stateInfo) {
+  if (!stateInfo || stateInfo.state === 'ready') {
+    return 'ready';
+  }
+  if (stateInfo.state === 'missing') {
+    return `missing (${stateInfo.reason || 'store folder not mounted'})`;
+  }
+  if (stateInfo.state === 'changed-elsewhere') {
+    return `changed-elsewhere (${stateInfo.reason || 'updated by another machine'})`;
+  }
+  return String(stateInfo.state);
 }
