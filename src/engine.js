@@ -35,6 +35,30 @@ export function isValidSnapshotIdPrefix(value) {
   return typeof value === 'string' && HEX_PREFIX_RE.test(value);
 }
 
+/**
+ * Validates an optional maximum storage size in megabytes.
+ * Returns `null` for unlimited, or a finite positive number.
+ */
+export function validateMaxSizeMb(value) {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+  if (typeof value === 'boolean') {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Maximum storage size must be a positive number in MB (or blank for unlimited).'
+    );
+  }
+  const num = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      `Invalid maximum storage size "${String(value)}": expected a positive number in MB.`
+    );
+  }
+  return num;
+}
+
 export function sha256(data) {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -288,6 +312,40 @@ export class CommitXEngine {
     this.now = options.now ?? (() => new Date().toISOString());
     this.ignores = options.ignores ?? DEFAULT_IGNORES;
     this.onStateChange = options.onStateChange ?? null;
+    this.maxSizeMb = validateMaxSizeMb(options.maxSizeMb);
+    this.maxSizeBytes =
+      this.maxSizeMb === null ? null : Math.floor(this.maxSizeMb * 1024 * 1024);
+  }
+
+  /**
+   * Computes current store byte usage using only the 6-method storage adapter.
+   */
+  calculateStoreUsage() {
+    const snapshots = this.storage.listSnapshots();
+    const seenHashes = new Set();
+    let objectBytes = 0;
+    let snapshotBytes = 0;
+
+    for (const snap of snapshots) {
+      snapshotBytes += Buffer.byteLength(JSON.stringify(snap, null, 2) + '\n', 'utf8');
+      for (const hash of Object.values(snap.files || {})) {
+        if (!seenHashes.has(hash)) {
+          seenHashes.add(hash);
+          const buf = this.storage.get(hash);
+          if (buf) {
+            objectBytes += buf.length;
+          }
+        }
+      }
+    }
+
+    return {
+      totalBytes: objectBytes + snapshotBytes,
+      objectBytes,
+      snapshotBytes,
+      uniqueObjects: seenHashes.size,
+      seenHashes,
+    };
   }
 
   /**
@@ -542,6 +600,55 @@ export class CommitXEngine {
       };
     }
 
+    const customMessage =
+      typeof options.message === 'string' && options.message.trim().length > 0
+        ? options.message.trim()
+        : null;
+    const finalMessage = customMessage ?? buildAutoMessage(diff);
+
+    const payload = {
+      version: 1,
+      parent: latestId,
+      timestamp: this.now(),
+      message: finalMessage,
+      files: currentHashes,
+    };
+    const id = computeSnapshotId(payload);
+    const fullManifest = { id, ...payload };
+
+    // Enforce configured storage size limit BEFORE writing any objects or manifests
+    if (this.maxSizeBytes !== null) {
+      const usage = this.calculateStoreUsage();
+      let newObjectBytes = 0;
+      const pendingHashes = new Set(usage.seenHashes);
+
+      for (const [filePath, hash] of Object.entries(currentHashes)) {
+        if (!pendingHashes.has(hash)) {
+          pendingHashes.add(hash);
+          newObjectBytes += files.get(filePath).length;
+        }
+      }
+
+      const newManifestBytes = Buffer.byteLength(
+        JSON.stringify(fullManifest, null, 2) + '\n',
+        'utf8'
+      );
+      const projectedBytes = usage.totalBytes + newObjectBytes + newManifestBytes;
+
+      if (projectedBytes > this.maxSizeBytes) {
+        const projectedMb = (projectedBytes / (1024 * 1024)).toFixed(2);
+        throw new CommitXError(
+          'STORAGE_SIZE_LIMIT',
+          `Push refused: projected store size (${projectedMb} MB) exceeds the configured limit of ${this.maxSizeMb} MB.`,
+          {
+            projectedBytes,
+            limitBytes: this.maxSizeBytes,
+            maxSizeMb: this.maxSizeMb,
+          }
+        );
+      }
+    }
+
     // Store unique content-addressed objects for new/modified files
     let objectsStored = 0;
     let objectsReused = 0;
@@ -578,22 +685,6 @@ export class CommitXEngine {
         );
       }
     }
-
-    const customMessage =
-      typeof options.message === 'string' && options.message.trim().length > 0
-        ? options.message.trim()
-        : null;
-    const finalMessage = customMessage ?? buildAutoMessage(diff);
-
-    const payload = {
-      version: 1,
-      parent: latestId,
-      timestamp: this.now(),
-      message: finalMessage,
-      files: currentHashes,
-    };
-    const id = computeSnapshotId(payload);
-    const fullManifest = { id, ...payload };
 
     this.storage.writeSnapshot(id, fullManifest);
 

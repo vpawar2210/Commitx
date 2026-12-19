@@ -551,4 +551,43 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(workspace.scan().get('toString').toString('utf8'), 'content-1');
     assert.equal(workspace.scan().get('constructor').toString('utf8'), 'content-2');
   });
+
+  it('enforces maxSizeMb on push, refuses before writing when over limit, and respects deduplication', () => {
+    const storage = new MemoryStorage();
+    const engine = new CommitXEngine(storage, { maxSizeMb: 1 });
+
+    // Single payload > 1 MB is refused with ZERO objects/snapshots written
+    const overLimit = Buffer.alloc(1.2 * 1024 * 1024, 0x61);
+    assert.throws(
+      () => engine.push({ 'huge.bin': overLimit }),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
+    );
+    assert.equal(storage.objectCount, 0);
+    assert.equal(engine.history().length, 0);
+
+    // Two files sharing identical 600 KB bytes count only once (~0.6 MB < 1 MB) -> succeeds!
+    const chunkA = crypto.randomBytes(600 * 1024);
+    const res1 = engine.push({ 'a.bin': chunkA, 'a-copy.bin': chunkA });
+    assert.equal(res1.created, true);
+    assert.equal(storage.objectCount, 1);
+
+    // Adding another unique 600 KB brings total to ~1.2 MB > 1 MB -> refused cleanly!
+    const chunkB = crypto.randomBytes(600 * 1024);
+    assert.throws(
+      () => engine.push({ 'a.bin': chunkA, 'a-copy.bin': chunkA, 'b.bin': chunkB }),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
+    );
+    assert.equal(storage.objectCount, 1);
+    assert.equal(engine.history().length, 1);
+  });
+
+  it('rejects invalid maxSizeMb values cleanly', () => {
+    const storage = new MemoryStorage();
+    for (const bad of [0, -5, 'abc', NaN, Infinity, true]) {
+      assert.throws(
+        () => new CommitXEngine(storage, { maxSizeMb: bad }),
+        (err) => err instanceof CommitXError && err.code === 'INVALID_INPUT'
+      );
+    }
+  });
 });

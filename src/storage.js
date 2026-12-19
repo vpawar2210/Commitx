@@ -8,13 +8,56 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CommitXEngine, CommitXError, isValidHash } from './engine.js';
+import { CommitXEngine, CommitXError, isValidHash, validateMaxSizeMb } from './engine.js';
 import { DEFAULT_IGNORES, validateSafePath, shouldIgnore } from './rules.js';
 
 export const CONFIG_DIR = '.commitx';
 export const CONFIG_FILE = 'config.json';
+
+export function getCommitxHome(env = process.env) {
+  if (env && typeof env.COMMITX_HOME === 'string' && env.COMMITX_HOME.trim().length > 0) {
+    return path.resolve(env.COMMITX_HOME.trim());
+  }
+  return path.join(os.homedir(), '.commitx');
+}
+
+export function getRepoRegistryPath(env = process.env) {
+  return path.join(getCommitxHome(env), 'repos.json');
+}
+
+export function listRegisteredRepositories(env = process.env) {
+  const regPath = getRepoRegistryPath(env);
+  if (!fs.existsSync(regPath)) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry) => typeof entry === 'string' && entry.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function registerRepository(projectDir, env = process.env) {
+  try {
+    const resolved = path.resolve(projectDir);
+    const regPath = getRepoRegistryPath(env);
+    const existing = listRegisteredRepositories(env);
+    const normalizedSet = new Set(existing.map((p) => path.resolve(p)));
+    if (!normalizedSet.has(resolved)) {
+      normalizedSet.add(resolved);
+      atomicWriteFile(regPath, JSON.stringify([...normalizedSet], null, 2) + '\n');
+    }
+  } catch {
+    // Non-fatal: local registry should never block core local snapshots
+  }
+}
 
 const IGNORED_STORE_JUNK = new Set(['desktop.ini', '.DS_Store', 'Thumbs.db']);
 
@@ -601,6 +644,17 @@ export function readProjectConfig(projectDir) {
     );
   }
 
+  if (parsed.maxSizeMb !== undefined && parsed.maxSizeMb !== null) {
+    try {
+      validateMaxSizeMb(parsed.maxSizeMb);
+    } catch {
+      throw new CommitXError(
+        'INVALID_CONFIG',
+        `Configuration file ${CONFIG_DIR}/${CONFIG_FILE} has an invalid maxSizeMb value.`
+      );
+    }
+  }
+
   return parsed;
 }
 
@@ -631,6 +685,7 @@ function storeHasExistingSnapshots(storeDir) {
 export function initProject(projectDir, options = {}) {
   const resolvedProject = path.resolve(projectDir);
   const storageType = options.storageType ?? 'local';
+  const maxSizeMb = validateMaxSizeMb(options.maxSizeMb);
 
   if (storageType !== 'local' && storageType !== 'drive') {
     throw new CommitXError(
@@ -697,12 +752,16 @@ export function initProject(projectDir, options = {}) {
     version: 1,
     storageType,
     storePath: configStorePath,
+    maxSizeMb,
     lastSeenSnapshotId: null,
     ignores: [...DEFAULT_IGNORES],
     createdAt: new Date().toISOString(),
   };
 
   saveProjectConfig(resolvedProject, config);
+  if (options.register !== false) {
+    registerRepository(resolvedProject);
+  }
 
   return {
     created: true,
@@ -728,6 +787,7 @@ export function loadProject(projectDir) {
   const engine = new CommitXEngine(storage, {
     storageType: config.storageType,
     lastSeenSnapshotId: config.lastSeenSnapshotId ?? null,
+    maxSizeMb: config.maxSizeMb ?? null,
     ignores,
     onStateChange(snapshotId) {
       config.lastSeenSnapshotId = snapshotId;

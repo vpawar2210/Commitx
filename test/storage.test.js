@@ -311,4 +311,43 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
       (err) => err.code === 'INVALID_PATH'
     );
   });
+
+  it('persists maxSizeMb in config.json and refuses disk push exceeding limit', () => {
+    const projectDir = makeTempDir();
+    const initRes = initProject(projectDir, {
+      storageType: 'local',
+      maxSizeMb: 0.5,
+      register: false,
+    });
+    assert.equal(initRes.created, true);
+    assert.equal(initRes.config.maxSizeMb, 0.5);
+
+    // Small file fits easily
+    fs.writeFileSync(path.join(projectDir, 'small.txt'), 'hello');
+    const loaded1 = loadProject(projectDir);
+    assert.equal(loaded1.engine.push(loaded1.workspace.scan()).created, true);
+
+    // Adding a 700 KB file exceeds 0.5 MB limit -> refused with no new snapshot
+    fs.writeFileSync(path.join(projectDir, 'big.bin'), crypto.randomBytes(700 * 1024));
+    const loaded2 = loadProject(projectDir);
+    assert.throws(
+      () => loaded2.engine.push(loaded2.workspace.scan()),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
+    );
+    assert.equal(loaded2.engine.history().length, 1);
+  });
+
+  it('rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG', () => {
+    const projectDir = makeTempDir();
+    initProject(projectDir, { storageType: 'local', maxSizeMb: 10, register: false });
+    const cfgPath = path.join(projectDir, '.commitx', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfg.maxSizeMb = -3;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+
+    assert.throws(
+      () => loadProject(projectDir),
+      (err) => err instanceof CommitXError && err.code === 'INVALID_CONFIG'
+    );
+  });
 });
