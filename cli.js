@@ -12,11 +12,15 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { CommitXError } from './src/engine.js';
+import { CommitXError, validateMaxSizeMb } from './src/engine.js';
 import { initProject, loadProject, getConfigPath } from './src/storage.js';
-import { detectProject, describeStorageState } from './src/rules.js';
+import {
+  detectProject,
+  describeStorageState,
+  SUPPORTED_PROJECT_CHECKS,
+} from './src/rules.js';
 import { createUI } from './src/ui.js';
-import { startWebServer } from './src/web.js';
+import { startWebServer, openInBrowser } from './src/web.js';
 
 const VERSION = '1.0.0';
 
@@ -185,32 +189,73 @@ function parseInitArgs(args) {
     return { interactive: true };
   }
 
-  const first = args[0].toLowerCase();
-  if (first === 'local' || first === '--local') {
-    return {
-      interactive: false,
-      storageType: 'local',
-      storePath: args[1] ?? null,
-    };
-  }
-  if (first === 'drive' || first === '--drive') {
-    if (!args[1]) {
+  let storageType = null;
+  let storePath = null;
+  let maxSizeMb = null;
+  const positional = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const lower = arg.toLowerCase();
+
+    if (lower === '--max-size' || lower === '--limit') {
+      if (i + 1 >= args.length) {
+        throw new CommitXError('INVALID_COMMAND', 'Usage: init ... --max-size <MB>');
+      }
+      maxSizeMb = validateMaxSizeMb(args[i + 1]);
+      i += 1;
+      continue;
+    }
+
+    if (lower.startsWith('--max-size=')) {
+      maxSizeMb = validateMaxSizeMb(arg.slice('--max-size='.length));
+      continue;
+    }
+
+    if (lower === 'local' || lower === '--local') {
+      storageType = 'local';
+      continue;
+    }
+
+    if (lower === 'drive' || lower === '--drive') {
+      storageType = 'drive';
+      continue;
+    }
+
+    if (arg.startsWith('--')) {
       throw new CommitXError(
         'INVALID_COMMAND',
-        'Usage: init drive <path-to-google-drive-synced-folder>'
+        `Unknown init option "${arg}". Use "init", "init local [path] [--max-size <MB>]", or "init drive <path> [--max-size <MB>]".`
       );
     }
-    return {
-      interactive: false,
-      storageType: 'drive',
-      storePath: args[1],
-    };
+
+    positional.push(arg);
   }
 
-  throw new CommitXError(
-    'INVALID_COMMAND',
-    `Unknown init option "${args[0]}". Use "init", "init local [path]", or "init drive <path>".`
-  );
+  if (!storageType) {
+    throw new CommitXError(
+      'INVALID_COMMAND',
+      `Unknown init option "${args[0]}". Use "init", "init local [path] [--max-size <MB>]", or "init drive <path> [--max-size <MB>]".`
+    );
+  }
+
+  if (positional.length > 0) {
+    storePath = positional[0];
+  }
+
+  if (storageType === 'drive' && !storePath) {
+    throw new CommitXError(
+      'INVALID_COMMAND',
+      'Usage: init drive <path-to-google-drive-synced-folder> [--max-size <MB>]'
+    );
+  }
+
+  return {
+    interactive: false,
+    storageType,
+    storePath,
+    maxSizeMb,
+  };
 }
 
 function parsePushMessage(args) {
@@ -275,6 +320,7 @@ export async function executeCommand(cmd, args, ctx) {
         const parsed = parseInitArgs(args);
         let storageType = parsed.storageType;
         let storePath = parsed.storePath;
+        let maxSizeMb = parsed.maxSizeMb ?? null;
 
         if (parsed.interactive) {
           const answer = await ask('  Storage type [local / drive] (default: local): ');
@@ -304,15 +350,26 @@ export async function executeCommand(cmd, args, ctx) {
             const localAnswer = await ask('  Local store folder (Enter for default .commitx): ');
             storePath = localAnswer && localAnswer.trim().length > 0 ? localAnswer.trim() : null;
           }
+
+          const sizeAnswer = await ask('  Maximum storage size in MB (Enter for unlimited): ');
+          if (sizeAnswer !== null && sizeAnswer.trim().length > 0) {
+            maxSizeMb = validateMaxSizeMb(sizeAnswer.trim());
+          }
         }
 
-        const result = initProject(projectDir, { storageType, storePath });
+        const result = initProject(projectDir, { storageType, storePath, maxSizeMb });
         if (result.alreadyExists) {
           out(ui.warn(result.warning));
           return 0;
         }
 
-        out(ui.ok(`Initialized ${result.config.storageType} store at ${result.storePath}`));
+        const limitDesc =
+          result.config.maxSizeMb !== null ? `limit ${result.config.maxSizeMb} MB` : 'no size limit';
+        out(
+          ui.ok(
+            `Initialized ${result.config.storageType} store at ${result.storePath} (${limitDesc})`
+          )
+        );
         return 0;
       }
 
@@ -418,33 +475,32 @@ export async function executeCommand(cmd, args, ctx) {
         out(ui.section(stepNumber, 'RUN'));
         const detected = detectProject(projectDir);
         if (!detected) {
+          const checkedList = SUPPORTED_PROJECT_CHECKS.map((item) => `  - ${item}`).join('\n');
           throw new CommitXError(
             'NO_PROJECT_TYPE',
-            'CommitX does not know how to run this folder (checked package.json start script, index.html, main.py).'
+            `CommitX does not know how to run this folder. Checked:\n${checkedList}`
           );
         }
 
         out(ui.info(`Detected: ${detected.rule}`));
         out(ui.info(`Command:  ${detected.displayCommand}`));
 
-        const confirm = await ask('  Press Enter to run (or type "n" to cancel): ');
-        if (confirm === null) {
-          out(ui.warn('Run cancelled.'));
-          return 0;
-        }
-        const trimmed = confirm.trim().toLowerCase();
-        if (trimmed !== '' && trimmed !== 'y' && trimmed !== 'yes') {
-          out(ui.warn('Run cancelled.'));
-          return 0;
-        }
+        const steps = Array.isArray(detected.steps) && detected.steps.length > 0
+          ? detected.steps
+          : [detected];
 
-        const runResult = await spawnRunner(detected);
-        if (!runResult.ok) {
-          const detail = runResult.error
-            ? `Failed to start "${detected.displayCommand}": ${runResult.error}`
-            : `Process exited with code ${runResult.code}.`;
-          errOut(ui.error(detail, 'RUN_FAILED'));
-          return runResult.code || 1;
+        for (const step of steps) {
+          if (steps.length > 1) {
+            out(ui.info(`Running:  ${step.displayCommand}`));
+          }
+          const runResult = await spawnRunner(step);
+          if (!runResult.ok) {
+            const detail = runResult.error
+              ? `Failed to start "${step.displayCommand}": ${runResult.error}`
+              : `Process "${step.displayCommand}" exited with code ${runResult.code}.`;
+            errOut(ui.error(detail, 'RUN_FAILED'));
+            return runResult.code || 1;
+          }
         }
         return 0;
       }
@@ -452,16 +508,30 @@ export async function executeCommand(cmd, args, ctx) {
       case 'web':
       case 'ui': {
         out(ui.section(stepNumber, 'WEB VAULT'));
-        const port = args[0] ? Number(args[0]) : 4173;
-        if (!Number.isInteger(port) || port < 0 || port > 65535) {
-          throw new CommitXError(
-            'INVALID_COMMAND',
-            `Invalid port "${args[0]}". Expected a port number between 0 and 65535.`
-          );
+        let port = 4173;
+        let shouldOpen = process.env.COMMITX_NO_OPEN !== '1';
+
+        for (const arg of args) {
+          if (arg === '--no-open') {
+            shouldOpen = false;
+          } else {
+            const parsedPort = Number(arg);
+            if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+              throw new CommitXError(
+                'INVALID_COMMAND',
+                `Invalid port "${arg}". Expected a port number between 0 and 65535 (or --no-open).`
+              );
+            }
+            port = parsedPort;
+          }
         }
+
         const { server, url } = await startWebServer({ projectDir, port });
-        out(ui.ok(`CommitX Web Vault running at ${url}`));
+        out(ui.ok(`CommitX Offline Web Vault running at ${url} (127.0.0.1 only, read-only)`));
         out(ui.info(`Project folder: ${projectDir}`));
+        if (shouldOpen) {
+          openInBrowser(url);
+        }
         out(ui.info('Press Enter (or Ctrl+C) to stop the local web server.'));
 
         await new Promise((resolve) => {

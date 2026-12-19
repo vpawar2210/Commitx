@@ -20,7 +20,8 @@ function makeTempDir(prefix = 'commitx-cli-') {
 }
 
 function runCli(args, options = {}) {
-  const env = { ...process.env, ...(options.env || {}) };
+  const commitxHome = options.commitxHome ?? makeTempDir('commitx-home-');
+  const env = { ...process.env, COMMITX_HOME: commitxHome, ...(options.env || {}) };
   return spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: options.cwd,
     input: options.input ?? '',
@@ -225,15 +226,21 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assertNoStackTrace(missingPush.stderr);
   });
 
-  it('handles run command: unknown folder, confirmation cancel, and real execution', () => {
-    // 1. Unknown project type -> clear message & non-zero exit
+  it('handles run command: unknown folder lists checked stacks and auto-runs Node without Enter', () => {
+    // 1. Unknown project type -> lists all 6 checked stacks & exits non-zero
     const emptyDir = makeTempDir();
     const noType = runCli(['run'], { cwd: emptyDir });
     assert.equal(noType.status, 1);
     assert.match(noType.stderr, /NO_PROJECT_TYPE/);
+    assert.match(noType.stderr, /package\.json/);
+    assert.match(noType.stderr, /index\.html/);
+    assert.match(noType.stderr, /main\.py/);
+    assert.match(noType.stderr, /go\.mod/);
+    assert.match(noType.stderr, /Cargo\.toml/);
+    assert.match(noType.stderr, /Makefile/);
     assertNoStackTrace(noType.stderr);
 
-    // 2. Node project inside a folder with spaces and quotes
+    // 2. Node project inside a folder with spaces and quotes runs automatically (no Enter needed!)
     const base = makeTempDir();
     const trickyProject = path.join(base, "my 'app' project");
     fs.mkdirSync(trickyProject, { recursive: true });
@@ -246,17 +253,55 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     );
     fs.writeFileSync(path.join(trickyProject, 'index.js'), 'console.log("COMMITX_RUN_OK");\n');
 
-    // Cancel when user enters "n"
-    const cancelled = runCli(['run'], { cwd: trickyProject, input: 'n\n' });
-    assert.equal(cancelled.status, 0);
-    assert.match(cancelled.stdout, /Run cancelled/i);
-    assert.equal(cancelled.stdout.includes('COMMITX_RUN_OK'), false);
-
-    // Confirm with Enter -> runs npm start cleanly!
-    const executed = runCli(['run'], { cwd: trickyProject, input: '\n' });
+    const executed = runCli(['run'], { cwd: trickyProject, input: '' });
     assert.equal(executed.status, 0, `stderr:\n${executed.stderr}`);
     assert.match(executed.stdout, /npm start/);
     assert.match(executed.stdout, /COMMITX_RUN_OK/);
+  });
+
+  it('asks for storage folder and size limit in MB during init, and refuses push over limit', () => {
+    const dir = makeTempDir();
+
+    // Interactive init: local, default folder, 0.2 MB limit
+    const initRes = runCli(['init'], {
+      cwd: dir,
+      input: 'local\n\n0.2\n',
+    });
+    assert.equal(initRes.status, 0, `stderr:\n${initRes.stderr}`);
+    assert.match(initRes.stdout, /limit 0\.2 MB/);
+
+    // Small file pushes cleanly
+    fs.writeFileSync(path.join(dir, 'small.txt'), 'fits cleanly');
+    const okPush = runCli(['push'], { cwd: dir });
+    assert.equal(okPush.status, 0);
+
+    // Large file (300 KB > 0.2 MB) is refused with STORAGE_SIZE_LIMIT and exit code 1
+    fs.writeFileSync(path.join(dir, 'too-big.bin'), Buffer.alloc(300 * 1024, 0x42));
+    const overPush = runCli(['push'], { cwd: dir });
+    assert.equal(overPush.status, 1);
+    assert.match(overPush.stderr, /STORAGE_SIZE_LIMIT/);
+    assertNoStackTrace(overPush.stderr);
+
+    // Direct CLI --max-size validation rejects invalid values
+    const dir2 = makeTempDir();
+    const badLimit = runCli(['init', '--local', '--max-size', '-5'], { cwd: dir2 });
+    assert.equal(badLimit.status, 1);
+    assert.match(badLimit.stderr, /INVALID_INPUT/);
+    assertNoStackTrace(badLimit.stderr);
+  });
+
+  it('starts commitx web bound to 127.0.0.1 only and shuts down cleanly', () => {
+    const dir = makeTempDir();
+    assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
+
+    const webRes = runCli(['web', '0', '--no-open'], {
+      cwd: dir,
+      input: '\n',
+    });
+    assert.equal(webRes.status, 0, `stderr:\n${webRes.stderr}`);
+    assert.match(webRes.stdout, /http:\/\/127\.0\.0\.1:\d+/);
+    assert.match(webRes.stdout, /127\.0\.0\.1 only, read-only/);
+    assert.match(webRes.stdout, /Web server stopped/);
   });
 
   it('supports interactive prompt mode with multiple commands and recovers from bad input', () => {
@@ -266,6 +311,7 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     const sessionInput = [
       'init',
       'local',
+      '',
       '',
       'push',
       'status',

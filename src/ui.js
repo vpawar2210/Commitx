@@ -158,8 +158,8 @@ export function createUI(options = {}) {
       ['history', 'List snapshots newest first'],
       ['diff <id> [id2]', 'Compare snapshot with folder (or two snapshots)'],
       ['restore <id>', 'Verify all hashes and restore exact snapshot files'],
-      ['run', 'Detect project type by rules and run after Enter'],
-      ['web [port]', 'Open optional local web vault UI (reuses same engine)'],
+      ['run', 'Auto-detect & run (Node, HTML, Python, Go, Rust, Makefile)'],
+      ['web [port]', 'Open offline read-only GitHub-style web UI (127.0.0.1)'],
       ['help', 'Show this command list'],
       ['exit', 'Close CommitX prompt'],
     ];
