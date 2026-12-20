@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { CommitXError, validateMaxSizeMb } from './src/engine.js';
-import { initProject, loadProject, getConfigPath } from './src/storage.js';
+import { initProject, loadProject, getConfigPath, setProjectBackup } from './src/storage.js';
 import {
   detectProject,
   describeStorageState,
@@ -246,8 +246,11 @@ function getStorageLabel(projectDir) {
   }
   try {
     const { config, engine } = loadProject(projectDir);
-    const state = engine.getStorageState();
-    return `${config.storageType} (${describeStorageState(state)})`;
+    const localState = engine.getStorageState();
+    const backupPart = config.backupPath
+      ? ` | backup: ${describeStorageState(engine.getBackupState())}`
+      : ' | backup: none';
+    return `${config.storageType} (${describeStorageState(localState)})${backupPart}`;
   } catch (err) {
     return `error (${err.message})`;
   }
@@ -258,8 +261,10 @@ function parseInitArgs(args) {
     return { interactive: true };
   }
 
-  let storageType = null;
+  let storageType = 'local';
+  let sawExplicitFlag = false;
   let storePath = null;
+  let backupPath = null;
   let maxSizeMb = null;
   const positional = [];
 
@@ -279,6 +284,7 @@ function parseInitArgs(args) {
         );
       }
       maxSizeMb = validateMaxSizeMb(rawLimit);
+      sawExplicitFlag = true;
       i += 1;
       continue;
     }
@@ -292,62 +298,88 @@ function parseInitArgs(args) {
         );
       }
       maxSizeMb = validateMaxSizeMb(rawLimit);
+      sawExplicitFlag = true;
+      continue;
+    }
+
+    if (lower === '--backup' || lower === 'backup') {
+      if (i + 1 >= args.length || !args[i + 1].trim()) {
+        throw new CommitXError('INVALID_COMMAND', 'Usage: init ... --backup <backup-folder>');
+      }
+      backupPath = args[i + 1];
+      sawExplicitFlag = true;
+      i += 1;
+      continue;
+    }
+
+    if (lower.startsWith('--backup=')) {
+      const val = arg.slice('--backup='.length);
+      if (!val.trim()) {
+        throw new CommitXError('INVALID_COMMAND', 'Usage: init ... --backup <backup-folder>');
+      }
+      backupPath = val;
+      sawExplicitFlag = true;
       continue;
     }
 
     if (lower === 'local' || lower === '--local') {
       storageType = 'local';
+      sawExplicitFlag = true;
       continue;
     }
 
     if (lower === 'drive' || lower === '--drive') {
       storageType = 'drive';
+      sawExplicitFlag = true;
       continue;
     }
 
     if (arg.startsWith('--')) {
       throw new CommitXError(
         'INVALID_COMMAND',
-        `Unknown init option "${arg}". Use "init", "init local [path] [--max-size <MB>]", or "init drive <path> [--max-size <MB>]".`
+        `Unknown init option "${arg}". Use "init", "init --local [path] [--backup <folder>] [--max-size <MB>]", or "init --backup <folder> [--max-size <MB>]".`
       );
     }
 
     positional.push(arg);
   }
 
-  if (!storageType) {
+  if (!sawExplicitFlag) {
     throw new CommitXError(
       'INVALID_COMMAND',
-      `Unknown init option "${args[0]}". Use "init", "init local [path] [--max-size <MB>]", or "init drive <path> [--max-size <MB>]".`
+      `Unknown init option "${args[0]}". Use "init", "init --local [path] [--backup <folder>] [--max-size <MB>]", or "init --backup <folder> [--max-size <MB>]".`
     );
   }
 
-  if (positional.length > 0) {
+  if (storageType === 'drive') {
+    const target = backupPath ?? positional[0];
+    if (!target) {
+      throw new CommitXError(
+        'INVALID_COMMAND',
+        'Usage: init --drive <path-to-google-drive-synced-folder> [--max-size <MB>]'
+      );
+    }
+    backupPath = target;
+  } else if (positional.length > 0) {
     storePath = positional[0];
-  }
-
-  if (storageType === 'drive' && !storePath) {
-    throw new CommitXError(
-      'INVALID_COMMAND',
-      'Usage: init drive <path-to-google-drive-synced-folder> [--max-size <MB>]'
-    );
   }
 
   return {
     interactive: false,
     storageType,
     storePath,
+    backupPath,
     maxSizeMb,
   };
 }
 
-function parsePushMessage(args) {
+function parseMessageArgs(args, cmdName) {
   if (args.length === 0) {
     return null;
   }
   if (args[0] === '-m' || args[0] === '--message') {
     if (args.length < 2) {
-      throw new CommitXError('INVALID_COMMAND', 'Usage: push -m "<message>"');
+      throw new CommitXError('INVALID_COMMAND', `Usage: ${cmdName} -m "<message>"`);
     }
     return args.slice(1).join(' ');
   }
@@ -401,38 +433,27 @@ export async function executeCommand(cmd, args, ctx) {
         }
 
         const parsed = parseInitArgs(args);
-        let storageType = parsed.storageType;
-        let storePath = parsed.storePath;
+        let storageType = parsed.storageType ?? 'local';
+        let storePath = parsed.storePath ?? null;
+        let backupPath = parsed.backupPath ?? null;
         let maxSizeMb = parsed.maxSizeMb ?? null;
 
         if (parsed.interactive) {
-          const answer = await ask('  Storage type [local / drive] (default: local): ');
-          if (answer === null) {
+          const localAnswer = await ask('  Local store folder (Enter for default .commitx): ');
+          if (localAnswer === null) {
             out(ui.warn('Init cancelled.'));
             return 1;
           }
-          const choice = answer.trim().toLowerCase() || 'local';
-          if (choice !== 'local' && choice !== 'drive') {
-            throw new CommitXError(
-              'INVALID_INPUT',
-              `Unknown storage type "${choice}". Choose "local" or "drive".`
-            );
-          }
-          storageType = choice;
+          storePath = localAnswer.trim().length > 0 ? localAnswer.trim() : null;
 
-          if (storageType === 'drive') {
-            const driveAnswer = await ask('  Google Drive synced folder path: ');
-            if (driveAnswer === null || driveAnswer.trim().length === 0) {
-              throw new CommitXError(
-                'INVALID_INPUT',
-                'Drive storage requires a synced folder path.'
-              );
-            }
-            storePath = driveAnswer.trim();
-          } else {
-            const localAnswer = await ask('  Local store folder (Enter for default .commitx): ');
-            storePath = localAnswer && localAnswer.trim().length > 0 ? localAnswer.trim() : null;
+          const backupAnswer = await ask(
+            '  Backup folder path (e.g. Google Drive folder, Enter to skip): '
+          );
+          if (backupAnswer === null) {
+            out(ui.warn('Init cancelled.'));
+            return 1;
           }
+          backupPath = backupAnswer.trim().length > 0 ? backupAnswer.trim() : null;
 
           const sizeAnswer = await ask('  Maximum storage size in MB (e.g. 50): ');
           if (sizeAnswer === null || sizeAnswer.trim().length === 0) {
@@ -444,7 +465,12 @@ export async function executeCommand(cmd, args, ctx) {
           maxSizeMb = validateMaxSizeMb(sizeAnswer.trim());
         }
 
-        const result = initProject(projectDir, { storageType, storePath, maxSizeMb });
+        const result = initProject(projectDir, {
+          storageType,
+          storePath,
+          backupPath,
+          maxSizeMb,
+        });
         if (result.alreadyExists) {
           out(ui.warn(result.warning));
           return 0;
@@ -452,19 +478,26 @@ export async function executeCommand(cmd, args, ctx) {
 
         const limitDesc =
           result.config.maxSizeMb !== null ? `limit ${result.config.maxSizeMb} MB` : 'no size limit';
-        out(
-          ui.ok(
-            `Initialized ${result.config.storageType} store at ${result.storePath} (${limitDesc})`
-          )
-        );
+        const backupDesc = result.backupPath ? `, backup at ${result.backupPath}` : ', no backup set';
+        out(ui.ok(`Initialized local store at ${result.storePath} (${limitDesc}${backupDesc})`));
         return 0;
       }
 
-      case 'push': {
-        out(ui.section(stepNumber, 'PUSH'));
-        const message = parsePushMessage(args);
+      case 'backup': {
+        out(ui.section(stepNumber, 'BACKUP'));
+        if (args.length !== 1 || !args[0].trim()) {
+          throw new CommitXError('INVALID_COMMAND', 'Usage: backup <folder-path>');
+        }
+        const res = setProjectBackup(projectDir, args[0]);
+        out(ui.ok(`Backup folder configured at ${res.backupPath}`));
+        return 0;
+      }
+
+      case 'commit': {
+        out(ui.section(stepNumber, 'COMMIT'));
+        const message = parseMessageArgs(args, 'commit');
         const { engine, workspace } = loadProject(projectDir);
-        const result = engine.push(workspace.scan(), { message });
+        const result = engine.commit(workspace.scan(), { message });
 
         if (!result.created) {
           out(ui.warn(result.reason));
@@ -479,9 +512,38 @@ export async function executeCommand(cmd, args, ctx) {
         return 0;
       }
 
+      case 'push': {
+        out(ui.section(stepNumber, 'PUSH'));
+        const message = parseMessageArgs(args, 'push');
+        const { backupPath, engine, workspace } = loadProject(projectDir);
+        const result = engine.push(workspace.scan(), { message });
+
+        if (!result.pushed) {
+          out(ui.warn(result.reason));
+          return 0;
+        }
+
+        if (result.autoCommitted && result.commitResult) {
+          for (const line of ui.diffLines(result.commitResult.diff)) {
+            out(line);
+          }
+          out(ui.info(`committed: ${result.snapshot.message}`));
+        }
+
+        const snapNoun = result.copiedSnapshots === 1 ? 'snapshot' : 'snapshots';
+        const objNoun = result.copiedObjects === 1 ? 'object' : 'objects';
+        out(
+          ui.ok(
+            `Backed up ${result.copiedSnapshots} ${snapNoun} (${result.copiedObjects} new ${objNoun}, ${result.verifiedObjects} verified) -> ${backupPath}`
+          )
+        );
+        out(ui.verifiedSummary(result.verifiedFiles, result.snapshot.id));
+        return 0;
+      }
+
       case 'status': {
         out(ui.section(stepNumber, 'STATUS'));
-        const { config, engine, workspace } = loadProject(projectDir);
+        const { config, backupPath, engine, workspace } = loadProject(projectDir);
         const result = engine.status(workspace.scan());
 
         out(
@@ -489,6 +551,25 @@ export async function executeCommand(cmd, args, ctx) {
             `store: ${config.storageType} (${describeStorageState(result.storageState)})`
           )
         );
+
+        if (backupPath) {
+          out(
+            ui.info(
+              `backup: ${backupPath} (${describeStorageState(result.backupState)})`
+            )
+          );
+          if (result.backupState.state === 'changed-elsewhere' || result.backupState.state === 'missing') {
+            out(ui.warn(result.backupState.reason));
+          } else if (result.unpushedCount > 0) {
+            out(
+              ui.info(
+                `${result.unpushedCount} local ${result.unpushedCount === 1 ? 'snapshot' : 'snapshots'} not yet pushed to backup`
+              )
+            );
+          }
+        } else {
+          out(ui.info('backup: not configured (run "commitx backup <folder>" to set one)'));
+        }
 
         if (result.storageState.state === 'changed-elsewhere') {
           out(ui.warn(result.storageState.reason));
@@ -692,7 +773,7 @@ export async function startRepl(options = {}) {
     `${ui.banner({ projectDir, storageLabel: getStorageLabel(projectDir) })}\n`
   );
   stdout.write(
-    `${ui.info('Commands: init, push, status, history, diff, restore, run, help, exit')}\n`
+    `${ui.info('Commands: init, commit, push, backup, status, history, diff, restore, run, web, help, exit')}\n`
   );
 
   let step = 1;
@@ -795,16 +876,25 @@ function isDirectExecution() {
   }
 }
 
-// Run only when invoked directly as the executable entry point
-if (isDirectExecution()) {
-  main().then(
+/**
+ * Safe process runner shared by cli.js and bare bin wrappers (commit, push, run).
+ */
+export function runEntrypoint(argv = process.argv.slice(2)) {
+  return main(argv).then(
     (code) => {
       process.exitCode = code;
+      return code;
     },
     (err) => {
       const ui = createUI();
       process.stderr.write(`${ui.error(err?.message || 'Fatal CLI error.', 'FATAL')}\n`);
       process.exitCode = 1;
+      return 1;
     }
   );
+}
+
+// Run only when invoked directly as the executable entry point
+if (isDirectExecution()) {
+  runEntrypoint();
 }

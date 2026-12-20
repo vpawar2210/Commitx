@@ -115,7 +115,7 @@ export function createUI(options = {}) {
 
   function historyTable(snapshots) {
     if (!snapshots || snapshots.length === 0) {
-      return `  ${dim('History is empty. Run "push" to save your first snapshot.')}`;
+      return `  ${dim('History is empty. Run "commit" to save your first snapshot.')}`;
     }
 
     const lines = [];
@@ -152,13 +152,15 @@ export function createUI(options = {}) {
 
   function helpText() {
     const rows = [
-      ['init', 'Create local or Drive-folder store and config'],
-      ['push [msg]', 'Save a verified snapshot (auto message by rules)'],
-      ['status', 'Show added, modified, and removed files'],
-      ['history', 'List snapshots newest first'],
+      ['init', 'Create local store, optional backup folder, and MB limit'],
+      ['commit [msg]', 'Save a verified snapshot locally (bare: commit)'],
+      ['push [msg]', 'Auto-commit changes and copy verified backup (bare: push)'],
+      ['backup <dir>', 'Configure or update the backup folder path'],
+      ['status', 'Show store/backup state and added, modified, removed files'],
+      ['history', 'List local snapshots newest first'],
       ['diff <id> [id2]', 'Compare snapshot with folder (or two snapshots)'],
       ['restore <id>', 'Verify all hashes and restore exact snapshot files'],
-      ['run', 'Auto-detect & run (Node, HTML, Python, Go, Rust, Makefile)'],
+      ['run', 'Auto-detect & run project (bare: run)'],
       ['web [port]', 'Open offline read-only GitHub-style web UI (127.0.0.1)'],
       ['help', 'Show this command list'],
       ['exit', 'Close CommitX prompt'],

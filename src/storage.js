@@ -679,8 +679,9 @@ function storeHasExistingSnapshots(storeDir) {
 }
 
 /**
- * Initializes CommitX in `projectDir` with either local storage or a
- * Google Drive for Desktop synced folder. Never wipes an existing store.
+ * Initializes CommitX in `projectDir` with a local store and an optional
+ * backup folder (for example, a folder synced by Google Drive for Desktop).
+ * Never wipes an existing store or existing snapshots in a backup folder.
  */
 export function initProject(projectDir, options = {}) {
   const resolvedProject = path.resolve(projectDir);
@@ -710,13 +711,27 @@ export function initProject(projectDir, options = {}) {
       storePath: existingConfig
         ? resolveStorePath(resolvedProject, existingConfig.storePath)
         : path.join(resolvedProject, CONFIG_DIR),
+      backupPath: existingConfig?.backupPath ?? null,
     };
   }
 
   let configStorePath;
   let resolvedStore;
+  let resolvedBackup = null;
 
-  if (storageType === 'local') {
+  if (storageType === 'drive') {
+    // Drive shortcut: local .commitx store + Drive folder as backup target
+    const rawBackup = options.backupPath ?? options.storePath;
+    if (!rawBackup || String(rawBackup).trim().length === 0) {
+      throw new CommitXError(
+        'INVALID_INPUT',
+        'Drive storage requires the path to a folder synced by Google Drive for Desktop.'
+      );
+    }
+    configStorePath = CONFIG_DIR;
+    resolvedStore = path.join(resolvedProject, CONFIG_DIR);
+    resolvedBackup = path.resolve(resolvedProject, String(rawBackup).trim());
+  } else {
     if (options.storePath && String(options.storePath).trim().length > 0) {
       resolvedStore = path.resolve(resolvedProject, String(options.storePath).trim());
       configStorePath = resolvedStore;
@@ -724,18 +739,19 @@ export function initProject(projectDir, options = {}) {
       configStorePath = CONFIG_DIR;
       resolvedStore = path.join(resolvedProject, CONFIG_DIR);
     }
-  } else {
-    if (!options.storePath || String(options.storePath).trim().length === 0) {
-      throw new CommitXError(
-        'INVALID_INPUT',
-        'Drive storage requires the path to a folder synced by Google Drive for Desktop.'
-      );
+    if (options.backupPath && String(options.backupPath).trim().length > 0) {
+      resolvedBackup = path.resolve(resolvedProject, String(options.backupPath).trim());
     }
-    resolvedStore = path.resolve(resolvedProject, String(options.storePath).trim());
-    configStorePath = resolvedStore;
   }
 
-  // Never overwrite or wipe a store directory that already holds snapshots
+  if (resolvedBackup && resolvedBackup.toLowerCase() === resolvedStore.toLowerCase()) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Backup folder must be different from the local store folder.'
+    );
+  }
+
+  // Never overwrite or wipe a local store directory that already holds snapshots
   if (storeHasExistingSnapshots(resolvedStore)) {
     return {
       created: false,
@@ -743,17 +759,24 @@ export function initProject(projectDir, options = {}) {
       warning: `Store at "${resolvedStore}" already contains snapshots. Existing snapshots were preserved.`,
       config: null,
       storePath: resolvedStore,
+      backupPath: resolvedBackup,
     };
   }
 
+  // Initialize backup folder first (if configured) so an unwritable backup path fails cleanly
+  if (resolvedBackup) {
+    FolderStorage.initialize(resolvedBackup);
+  }
   FolderStorage.initialize(resolvedStore);
 
   const config = {
     version: 1,
-    storageType,
+    storageType: 'local',
     storePath: configStorePath,
+    backupPath: resolvedBackup,
     maxSizeMb,
     lastSeenSnapshotId: null,
+    lastSyncedSnapshotId: null,
     ignores: [...DEFAULT_IGNORES],
     createdAt: new Date().toISOString(),
   };
@@ -769,28 +792,76 @@ export function initProject(projectDir, options = {}) {
     warning: null,
     config,
     storePath: resolvedStore,
+    backupPath: resolvedBackup,
   };
 }
 
 /**
- * Loads an initialized project and wires together FolderStorage, DiskWorkspace,
- * and CommitXEngine (persisting `lastSeenSnapshotId` automatically after pushes).
+ * Sets or updates the backup folder for an already-initialized CommitX project
+ * without wiping existing local or backup snapshots.
+ */
+export function setProjectBackup(projectDir, rawBackupPath) {
+  const resolvedProject = path.resolve(projectDir);
+  if (typeof rawBackupPath !== 'string' || rawBackupPath.trim().length === 0) {
+    throw new CommitXError('INVALID_INPUT', 'Backup folder path must be a non-empty path.');
+  }
+
+  const config = readProjectConfig(resolvedProject);
+  const resolvedStore = resolveStorePath(resolvedProject, config.storePath);
+  const resolvedBackup = path.resolve(resolvedProject, rawBackupPath.trim());
+
+  if (resolvedBackup.toLowerCase() === resolvedStore.toLowerCase()) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Backup folder must be different from the local store folder.'
+    );
+  }
+
+  FolderStorage.initialize(resolvedBackup);
+
+  const previousBackup = config.backupPath ? path.resolve(config.backupPath) : null;
+  config.backupPath = resolvedBackup;
+  if (!previousBackup || previousBackup.toLowerCase() !== resolvedBackup.toLowerCase()) {
+    config.lastSyncedSnapshotId = null;
+  }
+
+  saveProjectConfig(resolvedProject, config);
+  return {
+    backupPath: resolvedBackup,
+    config,
+  };
+}
+
+/**
+ * Loads an initialized project and wires together local FolderStorage,
+ * optional backup FolderStorage, DiskWorkspace, and CommitXEngine.
  */
 export function loadProject(projectDir) {
   const resolvedProject = path.resolve(projectDir);
   const config = readProjectConfig(resolvedProject);
   const resolvedStore = resolveStorePath(resolvedProject, config.storePath);
+  const resolvedBackup =
+    typeof config.backupPath === 'string' && config.backupPath.trim().length > 0
+      ? resolveStorePath(resolvedProject, config.backupPath)
+      : null;
   const ignores = Array.isArray(config.ignores) ? config.ignores : DEFAULT_IGNORES;
 
   const storage = new FolderStorage(resolvedStore);
+  const backupStorage = resolvedBackup ? new FolderStorage(resolvedBackup) : null;
   const workspace = new DiskWorkspace(resolvedProject, ignores);
   const engine = new CommitXEngine(storage, {
     storageType: config.storageType,
     lastSeenSnapshotId: config.lastSeenSnapshotId ?? null,
+    backupStorage,
+    lastSyncedSnapshotId: config.lastSyncedSnapshotId ?? null,
     maxSizeMb: config.maxSizeMb ?? null,
     ignores,
     onStateChange(snapshotId) {
       config.lastSeenSnapshotId = snapshotId;
+      saveProjectConfig(resolvedProject, config);
+    },
+    onSyncStateChange(snapshotId) {
+      config.lastSyncedSnapshotId = snapshotId;
       saveProjectConfig(resolvedProject, config);
     },
   });
@@ -799,7 +870,9 @@ export function loadProject(projectDir) {
     projectDir: resolvedProject,
     config,
     storePath: resolvedStore,
+    backupPath: resolvedBackup,
     storage,
+    backupStorage,
     workspace,
     engine,
   };

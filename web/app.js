@@ -345,7 +345,7 @@ function drawRepoCards() {
     empty.className = 'card empty-state';
     empty.textContent =
       state.repos.length === 0
-        ? 'No initialized CommitX repositories found yet. Run "commitx init" and "commitx push" in a project folder.'
+        ? 'No initialized CommitX repositories found yet. Run "commitx init" and "commit" in a project folder.'
         : 'No repositories match your filter.';
     el.repoList.append(empty);
     return;
@@ -542,7 +542,7 @@ async function renderFilesPage(repoId, ref = '', dir = '') {
       empty.className = 'empty-state';
       empty.textContent = data.activeCommit
         ? 'No files in this directory.'
-        : 'This repository has no commits yet. Run "commitx push" in the terminal.';
+        : 'This repository has no commits yet. Run "commit" in the terminal.';
       el.fileTreeList.append(empty);
       return;
     }
@@ -737,7 +737,7 @@ async function renderCommitsPage(repoId) {
     if (commits.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'card empty-state';
-      empty.textContent = 'No commits yet. Run "commitx push" in the terminal.';
+      empty.textContent = 'No commits yet. Run "commit" in the terminal.';
       el.commitHistoryList.append(empty);
       return;
     }

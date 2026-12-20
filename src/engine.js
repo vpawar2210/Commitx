@@ -295,23 +295,34 @@ function assertStorageAdapter(storage) {
 
 export class CommitXEngine {
   /**
-   * @param {object} storage 6-method storage adapter
+   * @param {object} storage 6-method local storage adapter
    * @param {object} [options]
    * @param {'local'|'drive'} [options.storageType='local']
    * @param {string|null} [options.lastSeenSnapshotId=null]
+   * @param {object|null} [options.backupStorage=null] Optional 6-method backup storage adapter
+   * @param {string|null} [options.lastSyncedSnapshotId=null]
+   * @param {number|null} [options.maxSizeMb=null]
    * @param {() => string} [options.now]
    * @param {string[]} [options.ignores]
    * @param {(snapshotId: string) => void} [options.onStateChange]
+   * @param {(snapshotId: string) => void} [options.onSyncStateChange]
    */
   constructor(storage, options = {}) {
     assertStorageAdapter(storage);
+    if (options.backupStorage !== undefined && options.backupStorage !== null) {
+      assertStorageAdapter(options.backupStorage);
+    }
     this.storage = storage;
+    this.backupStorage = options.backupStorage ?? null;
     this.storageType = options.storageType ?? 'local';
     this.lastSeenSnapshotId =
       options.lastSeenSnapshotId === undefined ? null : options.lastSeenSnapshotId;
+    this.lastSyncedSnapshotId =
+      options.lastSyncedSnapshotId === undefined ? null : options.lastSyncedSnapshotId;
     this.now = options.now ?? (() => new Date().toISOString());
     this.ignores = options.ignores ?? DEFAULT_IGNORES;
     this.onStateChange = options.onStateChange ?? null;
+    this.onSyncStateChange = options.onSyncStateChange ?? null;
     this.maxSizeMb = validateMaxSizeMb(options.maxSizeMb);
     this.maxSizeBytes =
       this.maxSizeMb === null ? null : Math.floor(this.maxSizeMb * 1024 * 1024);
@@ -320,8 +331,8 @@ export class CommitXEngine {
   /**
    * Computes current store byte usage using only the 6-method storage adapter.
    */
-  calculateStoreUsage(preloadedSnapshots = null) {
-    const snapshots = preloadedSnapshots ?? this.storage.listSnapshots();
+  calculateStoreUsage(preloadedSnapshots = null, targetStorage = this.storage) {
+    const snapshots = preloadedSnapshots ?? targetStorage.listSnapshots();
     const seenHashes = new Set();
     let objectBytes = 0;
     let snapshotBytes = 0;
@@ -331,7 +342,7 @@ export class CommitXEngine {
       for (const hash of Object.values(snap.files || {})) {
         if (!seenHashes.has(hash)) {
           seenHashes.add(hash);
-          const buf = this.storage.get(hash);
+          const buf = targetStorage.get(hash);
           if (buf) {
             objectBytes += buf.length;
           }
@@ -471,6 +482,63 @@ export class CommitXEngine {
   }
 
   /**
+   * Inspects the configured backup store state without modifying it.
+   * Returns one of:
+   *   { state: 'unconfigured', reason }
+   *   { state: 'missing', reason }
+   *   { state: 'changed-elsewhere', reason, expected, actual }
+   *   { state: 'ready', latestSnapshotId, snapshots }
+   */
+  getBackupState() {
+    if (!this.backupStorage) {
+      return {
+        state: 'unconfigured',
+        reason: 'No backup folder is configured.',
+      };
+    }
+
+    let snapshots;
+    try {
+      snapshots = this.backupStorage.listSnapshots();
+    } catch (err) {
+      if (err instanceof CommitXError && err.code === 'STORAGE_MISSING') {
+        return { state: 'missing', reason: err.message };
+      }
+      throw err;
+    }
+
+    const { ordered, tips, hasFork } = resolveSnapshotOrder(snapshots);
+    const latestId = ordered[0]?.id ?? null;
+
+    if (hasFork) {
+      return {
+        state: 'changed-elsewhere',
+        reason: `Backup folder has ${tips.length} conflicting snapshot tips written from another machine.`,
+        expected: this.lastSyncedSnapshotId,
+        actual: latestId,
+        tips: tips.map((t) => t.id),
+      };
+    }
+
+    if (latestId !== this.lastSyncedSnapshotId) {
+      const exp = this.lastSyncedSnapshotId ? this.lastSyncedSnapshotId.slice(0, 7) : 'none';
+      const act = latestId ? latestId.slice(0, 7) : 'none';
+      return {
+        state: 'changed-elsewhere',
+        reason: `Backup folder changed elsewhere (already ahead or modified): expected ${exp}, found ${act}.`,
+        expected: this.lastSyncedSnapshotId,
+        actual: latestId,
+      };
+    }
+
+    return {
+      state: 'ready',
+      latestSnapshotId: latestId,
+      snapshots: ordered,
+    };
+  }
+
+  /**
    * Lists all snapshots, newest first, verifying every manifest's integrity.
    */
   history() {
@@ -556,9 +624,23 @@ export class CommitXEngine {
     const hasChanges =
       diff.added.length > 0 || diff.modified.length > 0 || diff.removed.length > 0;
     const fileCount = Object.keys(currentHashes).length;
+    const backupState = this.getBackupState();
+
+    let unpushedCount = 0;
+    if (this.backupStorage && latestId !== null && latestId !== this.lastSyncedSnapshotId) {
+      const localHistory = this.history();
+      for (const snap of localHistory) {
+        if (snap.id === this.lastSyncedSnapshotId) {
+          break;
+        }
+        unpushedCount += 1;
+      }
+    }
 
     return {
       storageState,
+      backupState,
+      unpushedCount,
       latestSnapshotId: latestId,
       diff,
       hasChanges,
@@ -568,9 +650,10 @@ export class CommitXEngine {
   }
 
   /**
-   * Saves a new verified snapshot if files changed since the latest snapshot.
+   * Saves a new verified snapshot to the local store if files changed since
+   * the latest snapshot. Enforces `maxSizeMb` before writing anything.
    */
-  push(inputFiles, options = {}) {
+  commit(inputFiles, options = {}) {
     const latestId = this.assertReady();
     const { files, hashes: currentHashes } = this.normalizeInputFiles(inputFiles);
     const latestSnapshot = latestId ? this.resolveSnapshot(latestId) : null;
@@ -582,7 +665,7 @@ export class CommitXEngine {
       return {
         created: false,
         emptyFolder: true,
-        reason: 'Nothing to push: project folder is empty (no trackable files).',
+        reason: 'Nothing to commit: project folder is empty (no trackable files).',
         diff,
         latestSnapshotId: null,
       };
@@ -594,7 +677,7 @@ export class CommitXEngine {
       return {
         created: false,
         emptyFolder: false,
-        reason: 'Nothing to push: no changes since last snapshot.',
+        reason: 'Nothing to commit: no changes since last snapshot.',
         diff,
         latestSnapshotId: latestId,
       };
@@ -639,7 +722,7 @@ export class CommitXEngine {
         const projectedMb = (projectedBytes / (1024 * 1024)).toFixed(2);
         throw new CommitXError(
           'STORAGE_SIZE_LIMIT',
-          `Push refused: projected store size (${projectedMb} MB) exceeds the configured limit of ${this.maxSizeMb} MB.`,
+          `Commit refused: projected store size (${projectedMb} MB) exceeds the configured limit of ${this.maxSizeMb} MB.`,
           {
             projectedBytes,
             limitBytes: this.maxSizeBytes,
@@ -705,6 +788,261 @@ export class CommitXEngine {
       objectsStored,
       objectsReused,
       verifiedFiles: fileCount,
+    };
+  }
+
+  /**
+   * Auto-commits working changes if any, then copies missing objects and
+   * snapshots to the configured backup store, verifying every object and
+   * manifest SHA-256 hash. Refuses cleanly when no backup is configured,
+   * when the backup is missing or changed elsewhere, when a backup object
+   * is corrupted, or when the size limit would be exceeded.
+   */
+  push(inputFiles = null, options = {}) {
+    if (!this.backupStorage) {
+      throw new CommitXError(
+        'NO_BACKUP_CONFIGURED',
+        'No backup folder is configured. Run "commitx backup <folder>" or pass "--backup <folder>" to "commitx init" to set one (use "commit" for local-only snapshots).'
+      );
+    }
+
+    const backupState = this.getBackupState();
+    if (backupState.state === 'missing') {
+      throw new CommitXError(
+        'STORAGE_MISSING',
+        backupState.reason || 'Backup folder is missing or not mounted.'
+      );
+    }
+    if (backupState.state === 'changed-elsewhere') {
+      throw new CommitXError(
+        'STORAGE_CHANGED_ELSEWHERE',
+        backupState.reason || 'Backup folder was changed elsewhere.',
+        { expected: backupState.expected, actual: backupState.actual }
+      );
+    }
+
+    // Verify existing backup objects BEFORE auto-committing or copying anything
+    // so a corrupted object anywhere in the backup store aborts immediately.
+    const existingBackupObjects = new Map();
+    for (const snap of backupState.snapshots || []) {
+      for (const [filePath, hash] of Object.entries(snap.files || {})) {
+        if (!existingBackupObjects.has(hash)) {
+          existingBackupObjects.set(hash, filePath);
+        }
+      }
+    }
+    for (const [hash, filePath] of existingBackupObjects.entries()) {
+      const backupBuf = this.backupStorage.get(hash);
+      if (backupBuf === null || backupBuf === undefined) {
+        throw new CommitXError(
+          'MISSING_OBJECT',
+          `Backup object is missing for "${filePath}" (${hash.slice(0, 12)}).`,
+          { filePath, expectedHash: hash }
+        );
+      }
+      const actualHash = sha256(backupBuf);
+      if (actualHash !== hash) {
+        throw new CommitXError(
+          'CORRUPTED_OBJECT',
+          `Corrupted object detected in backup for "${filePath}": expected ${hash.slice(0, 12)}, got ${actualHash.slice(0, 12)}. Push aborted.`,
+          { filePath, expectedHash: hash, actualHash }
+        );
+      }
+    }
+
+    // Auto-commit working changes to local store first (enforces local size limit & safe paths)
+    let commitResult = null;
+    if (inputFiles !== null && inputFiles !== undefined) {
+      commitResult = this.commit(inputFiles, { message: options.message });
+    }
+
+    const localHistory = this.history();
+    if (localHistory.length === 0) {
+      return {
+        pushed: false,
+        autoCommitted: false,
+        emptyFolder: true,
+        reason: 'Nothing to push: project folder is empty (no snapshots to push).',
+        diff: commitResult?.diff ?? { added: [], modified: [], removed: [] },
+        copiedObjects: 0,
+        verifiedObjects: 0,
+        copiedSnapshots: 0,
+      };
+    }
+
+    const backupExistingIds = new Set((backupState.snapshots || []).map((s) => s.id));
+    // Oldest -> newest so parent manifests are always written before child manifests
+    const snapshotsToCopy = [...localHistory]
+      .reverse()
+      .filter((snap) => !backupExistingIds.has(snap.id));
+
+    const headSnapshot = localHistory[0];
+
+    // Collect every unique (hash -> representative filePath) across snapshots being copied
+    // AND the head snapshot so any corrupted object already in backup is caught loudly.
+    const requiredObjects = new Map();
+    for (const snap of snapshotsToCopy) {
+      for (const [filePath, hash] of Object.entries(snap.files || {})) {
+        if (!requiredObjects.has(hash)) {
+          requiredObjects.set(hash, filePath);
+        }
+      }
+    }
+    for (const [filePath, hash] of Object.entries(headSnapshot.files || {})) {
+      if (!requiredObjects.has(hash)) {
+        requiredObjects.set(hash, filePath);
+      }
+    }
+
+    if (snapshotsToCopy.length === 0 && !commitResult?.created) {
+      // Still verify that backup objects for headSnapshot are uncorrupted
+      let verifiedObjects = 0;
+      for (const [hash, filePath] of requiredObjects.entries()) {
+        const backupBuf = this.backupStorage.get(hash);
+        if (backupBuf === null || backupBuf === undefined) {
+          throw new CommitXError(
+            'MISSING_OBJECT',
+            `Backup object is missing for "${filePath}" (${hash.slice(0, 12)}).`,
+            { filePath, expectedHash: hash }
+          );
+        }
+        const actualHash = sha256(backupBuf);
+        if (actualHash !== hash) {
+          throw new CommitXError(
+            'CORRUPTED_OBJECT',
+            `Corrupted object detected in backup for "${filePath}": expected ${hash.slice(0, 12)}, got ${actualHash.slice(0, 12)}.`,
+            { filePath, expectedHash: hash, actualHash }
+          );
+        }
+        verifiedObjects += 1;
+      }
+
+      return {
+        pushed: false,
+        autoCommitted: false,
+        emptyFolder: false,
+        reason: 'Nothing to push: no changes and backup is already up to date.',
+        latestSnapshotId: headSnapshot.id,
+        diff: commitResult?.diff ?? { added: [], modified: [], removed: [] },
+        copiedObjects: 0,
+        verifiedObjects,
+        copiedSnapshots: 0,
+      };
+    }
+
+    // Enforce configured size limit against projected backup store BEFORE copying
+    if (this.maxSizeBytes !== null) {
+      const backupUsage = this.calculateStoreUsage(backupState.snapshots, this.backupStorage);
+      const pendingBackupHashes = new Set(backupUsage.seenHashes);
+      let newBackupObjectBytes = 0;
+
+      for (const [hash, filePath] of requiredObjects.entries()) {
+        if (!pendingBackupHashes.has(hash)) {
+          const localBuf = this.storage.get(hash);
+          if (localBuf === null || localBuf === undefined) {
+            throw new CommitXError(
+              'MISSING_OBJECT',
+              `Local object is missing for "${filePath}" (${hash.slice(0, 12)}).`,
+              { filePath, expectedHash: hash }
+            );
+          }
+          pendingBackupHashes.add(hash);
+          newBackupObjectBytes += localBuf.length;
+        }
+      }
+
+      let newBackupManifestBytes = 0;
+      for (const snap of snapshotsToCopy) {
+        newBackupManifestBytes += Buffer.byteLength(JSON.stringify(snap, null, 2) + '\n', 'utf8');
+      }
+
+      const projectedBytes = backupUsage.totalBytes + newBackupObjectBytes + newBackupManifestBytes;
+      if (projectedBytes > this.maxSizeBytes) {
+        const projectedMb = (projectedBytes / (1024 * 1024)).toFixed(2);
+        throw new CommitXError(
+          'STORAGE_SIZE_LIMIT',
+          `Push refused: projected backup size (${projectedMb} MB) exceeds the configured limit of ${this.maxSizeMb} MB.`,
+          {
+            projectedBytes,
+            limitBytes: this.maxSizeBytes,
+            maxSizeMb: this.maxSizeMb,
+          }
+        );
+      }
+    }
+
+    // Copy missing objects to backup and verify EVERY object hash in backup
+    // BEFORE writing any snapshot manifest to backup.
+    let copiedObjects = 0;
+    let verifiedObjects = 0;
+
+    for (const [hash, filePath] of requiredObjects.entries()) {
+      const localBuf = this.storage.get(hash);
+      if (localBuf === null || localBuf === undefined) {
+        throw new CommitXError(
+          'MISSING_OBJECT',
+          `Local object is missing for "${filePath}" (${hash.slice(0, 12)}).`,
+          { filePath, expectedHash: hash }
+        );
+      }
+      const localHash = sha256(localBuf);
+      if (localHash !== hash) {
+        throw new CommitXError(
+          'CORRUPTED_OBJECT',
+          `Local object failed hash check for "${filePath}": expected ${hash.slice(0, 12)}, got ${localHash.slice(0, 12)}.`,
+          { filePath, expectedHash: hash, actualHash: localHash }
+        );
+      }
+
+      if (!this.backupStorage.has(hash)) {
+        this.backupStorage.put(hash, localBuf);
+        copiedObjects += 1;
+      }
+
+      // Always read back from backup and verify SHA-256 (catches corrupted backup objects too)
+      const backupBuf = this.backupStorage.get(hash);
+      if (backupBuf === null || backupBuf === undefined) {
+        throw new CommitXError(
+          'MISSING_OBJECT',
+          `Backup object missing after copy for "${filePath}" (${hash.slice(0, 12)}).`,
+          { filePath, expectedHash: hash }
+        );
+      }
+      const backupHash = sha256(backupBuf);
+      if (backupHash !== hash) {
+        throw new CommitXError(
+          'CORRUPTED_OBJECT',
+          `Corrupted object detected in backup for "${filePath}": expected ${hash.slice(0, 12)}, got ${backupHash.slice(0, 12)}. Push aborted.`,
+          { filePath, expectedHash: hash, actualHash: backupHash }
+        );
+      }
+      verifiedObjects += 1;
+    }
+
+    // Copy missing snapshots oldest -> newest and verify each manifest in backup
+    let copiedSnapshots = 0;
+    for (const snap of snapshotsToCopy) {
+      this.backupStorage.writeSnapshot(snap.id, snap);
+      const written = this.backupStorage.readSnapshot(snap.id);
+      verifySnapshotManifest(written, snap.id);
+      copiedSnapshots += 1;
+    }
+
+    this.lastSyncedSnapshotId = headSnapshot.id;
+    if (typeof this.onSyncStateChange === 'function') {
+      this.onSyncStateChange(headSnapshot.id);
+    }
+
+    return {
+      pushed: true,
+      autoCommitted: Boolean(commitResult?.created),
+      commitResult,
+      snapshot: headSnapshot,
+      diff: commitResult?.diff ?? { added: [], modified: [], removed: [] },
+      copiedObjects,
+      verifiedObjects,
+      copiedSnapshots,
+      verifiedFiles: Object.keys(headSnapshot.files).length,
     };
   }
 
