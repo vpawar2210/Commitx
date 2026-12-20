@@ -94,7 +94,7 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
 
 ## Running the Test Suite
 
-One command runs all **101 tests** across 11 suites using Node's built-in test runner:
+One command runs all **105 tests** across 11 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -110,7 +110,7 @@ npm test
 | --- | --- | --- | --- |
 | `commitx init` | — | Asks for local store folder, optional backup folder (e.g. Drive-synced folder), and maximum size in MB; creates store and `.commitx/config.json` | Store already exists (existing snapshots are never wiped), backup path cannot be created, or size limit is empty/zero/negative/non-numeric |
 | `commitx commit [msg]` | `commit [msg]` | Finds changed files, checks size limit, writes a rule-based (or custom) message, saves and verifies a snapshot in the local store | Not initialized, local store missing/changed elsewhere, projected store exceeds max MB limit, nothing changed, or empty folder |
-| `commitx push [msg]` | `push [msg]` | Verifies backup integrity, auto-commits working changes if any, copies missing objects and snapshots to the configured backup folder verifying each SHA-256 hash | Not initialized, no backup folder set (tells how to set one), backup folder missing, backup already ahead / changed elsewhere, corrupted object in backup, or projected size exceeds max MB limit |
+| `commitx push [msg]` | `push [msg]` | Verifies backup integrity, auto-commits working changes if any, copies missing objects and snapshots to the configured backup folder verifying each SHA-256 hash | Not initialized, no backup folder set (tells how to set one), backup folder missing, backup holds another project's history / changed elsewhere, corrupted object in backup, or projected size exceeds max MB limit |
 | `commitx backup <folder>` | — | Sets or updates the backup folder path on an initialized project without wiping existing snapshots | Not initialized, missing path, backup path matches local store, or path cannot be created |
 | `commitx status` | — | Shows local store state, backup state, unpushed commit count, and added/modified/removed files since the latest snapshot | Not initialized or local store missing |
 | `commitx history` | — | Lists local snapshots newest first (ordered by parent chain) with short ID, timestamp, file count, and message | Not initialized, local store missing, or history is empty |
@@ -136,7 +136,7 @@ commitx/
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test (101 tests across 11 suites)
+  test/             Automated test suites for node --test (105 tests across 11 suites)
 ```
 
 ---
@@ -147,11 +147,11 @@ commitx/
 | --- | --- | --- |
 | **Auto message** | `commit` (or `push` auto-commit) finds changed files without a custom message | Builds `[auto] <N> files: <path> (modified\|added\|removed), ...` deterministically from the sorted diff |
 | **Project detection** | `run` is typed in a folder | Evaluates in strict order (first match wins), prints the command, and executes with `shell: false` and separate argument arrays:<br>1. `package.json` with `scripts.start` -> runs `npm install` first if dependencies exist & `node_modules` is missing, then `npm start`<br>2. `index.html` -> opens in default browser<br>3. `main.py` / `app.py` -> `python <file>`<br>4. `go.mod` / `main.go` -> `go run .` / `go run main.go`<br>5. `Cargo.toml` -> `cargo run`<br>6. `Makefile` / `makefile` -> `make`<br>7. None -> prints everything it looked for and stops |
-| **Safe backup & quota check** | `commit`, `push`, or `restore` runs | Verifies local/backup store availability (`ready` vs `missing`), detects divergence or backup-already-ahead (`changed-elsewhere`), verifies every object hash in backup on `push`, and enforces `maxSizeMb` before writing |
+| **Safe backup, ignores & quota check** | `commit`, `push`, `status`, `diff`, or `restore` runs | Automatically ignores `.commitx`, `node_modules`, common build folders, AND any custom local store or backup folder placed inside the project (case-insensitively, regardless of trailing slash or relative path); verifies local/backup store availability (`ready` vs `missing`), detects divergence or backup holding another project's history (`changed-elsewhere`), verifies every object hash in backup on `push`, and enforces `maxSizeMb` before writing |
 
 ---
 
-## Precision Test Index (All 101 Tests Mapped 1-to-1)
+## Precision Test Index (All 105 Tests Mapped 1-to-1)
 
 Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
@@ -191,7 +191,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `refuses push when projected size exceeds maxSizeMb without writing to local or backup`
 - `refuses push when the backup is already ahead (changed elsewhere)`
 
-### `test/storage.test.js` (18 tests)
+### `test/storage.test.js` (20 tests)
 - `init on a fresh folder creates local store with empty history`
 - `init run twice keeps existing snapshots and returns a warning`
 - `throws NOT_INITIALIZED when loading a folder before init`
@@ -210,8 +210,10 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `persists maxSizeMb in config.json and refuses disk commit exceeding limit`
 - `rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG`
 - `leaves zero objects, snapshots, or temp files when first commit exceeds maxSizeMb, and allows deduplicated re-commit within limit`
+- `ignores custom local store and backup folders inside the project across scan, commit, status, and diff (case, trailing slash, relative paths)`
+- `keeps a newly configured backup folder empty until first push and reports a friendly message when backup holds another project history`
 
-### `test/rules.test.js` (14 tests)
+### `test/rules.test.js` (15 tests)
 - `formats modified, added, and removed files matching the documented example`
 - `uses singular "file" when exactly one file changed`
 - `truncates cleanly with "+N more" when many files changed`
@@ -225,6 +227,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `detects Go (go.mod / main.go), Rust (Cargo.toml), Makefile, and Python app.py`
 - `validates normal paths and rejects traversal/absolute paths`
 - `ignores default build/dependency/internal folders at any depth`
+- `ignores custom store/backup relative prefixes regardless of case or trailing slash without matching sibling names`
 - `describes storage states clearly`
 
 ### `test/ui.test.js` (4 tests)
@@ -239,7 +242,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `logs in, rejects wrong credentials, expires sessions, and clears cookie on logout`
 - `locks login after repeated wrong passwords and unlocks after lockout window`
 
-### `test/cli.test.js` (17 tests)
+### `test/cli.test.js` (18 tests)
 - `parses plain words, quoted arguments, and preserves Windows backslashes`
 - `rejects unclosed quotes cleanly`
 - `exposes commitx, commit, push, and run bin entries in package.json and runs bare commands`
@@ -257,6 +260,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `starts commitx web bound to 127.0.0.1 only and shuts down cleanly`
 - `supports interactive prompt mode with multiple commands and recovers from bad input`
 - `rejects unknown commands with help text and exit code 1, and rejects missing arguments`
+- `ignores in-project custom local store and backup folders in CLI status, commit, diff, and push`
 
 ### `test/web.test.js` (10 tests)
 - `binds strictly to 127.0.0.1, serves local assets with strict CSP, and blocks path traversal`

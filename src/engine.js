@@ -321,6 +321,7 @@ export class CommitXEngine {
       options.lastSyncedSnapshotId === undefined ? null : options.lastSyncedSnapshotId;
     this.now = options.now ?? (() => new Date().toISOString());
     this.ignores = options.ignores ?? DEFAULT_IGNORES;
+    this.ignoredPrefixes = Array.isArray(options.ignoredPrefixes) ? options.ignoredPrefixes : [];
     this.onStateChange = options.onStateChange ?? null;
     this.onSyncStateChange = options.onSyncStateChange ?? null;
     this.maxSizeMb = validateMaxSizeMb(options.maxSizeMb);
@@ -387,7 +388,7 @@ export class CommitXEngine {
         throw wrapPathError(err);
       }
 
-      if (shouldIgnore(safePath, this.ignores)) {
+      if (shouldIgnore(safePath, this.ignores, this.ignoredPrefixes)) {
         continue;
       }
 
@@ -521,6 +522,15 @@ export class CommitXEngine {
     }
 
     if (latestId !== this.lastSyncedSnapshotId) {
+      if (this.lastSyncedSnapshotId === null && latestId !== null) {
+        return {
+          state: 'changed-elsewhere',
+          reason:
+            "This backup folder already contains another project's history. Choose an empty folder.",
+          expected: this.lastSyncedSnapshotId,
+          actual: latestId,
+        };
+      }
       const exp = this.lastSyncedSnapshotId ? this.lastSyncedSnapshotId.slice(0, 7) : 'none';
       const act = latestId ? latestId.slice(0, 7) : 'none';
       return {

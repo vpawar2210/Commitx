@@ -543,4 +543,31 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
       assertNoStackTrace(res.stderr);
     }
   });
+
+  it('ignores in-project custom local store and backup folders in CLI status, commit, diff, and push', () => {
+    const dir = makeTempDir('commitx-cli-inproj-');
+    const initRes = runCli(['init'], { cwd: dir, input: './local/\n./bk/\n50\n' });
+    assert.equal(initRes.status, 0, `stderr:\n${initRes.stderr}`);
+
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n');
+    const cRes = runCli(['commit', '-m', 'first'], { cwd: dir });
+    assert.equal(cRes.status, 0, `stderr:\n${cRes.stderr}`);
+    assert.equal(cRes.stdout.includes('local/'), false);
+    assert.equal(cRes.stdout.includes('bk/'), false);
+
+    const st1 = runCli(['status'], { cwd: dir });
+    assert.equal(st1.status, 0);
+    assert.equal(st1.stdout.includes('local/'), false);
+    assert.equal(st1.stdout.includes('bk/'), false);
+    assert.match(st1.stdout, /1 local snapshot not yet pushed/i);
+
+    const pRes = runCli(['push'], { cwd: dir });
+    assert.equal(pRes.status, 0, `stderr:\n${pRes.stderr}`);
+
+    const st2 = runCli(['status'], { cwd: dir });
+    assert.equal(st2.status, 0);
+    assert.equal(st2.stdout.includes('local/'), false);
+    assert.equal(st2.stdout.includes('bk/'), false);
+    assert.match(st2.stdout, /0 unpushed/i);
+  });
 });

@@ -98,16 +98,57 @@ export function validateSafePath(rawPath) {
 }
 
 /**
- * Returns true if any segment of a normalized relative path matches an ignored name.
+ * Computes a normalized POSIX-style project-relative prefix if `targetDir` is
+ * strictly inside `projectDir`, or returns `null` if it is outside or equal to root.
  */
-export function shouldIgnore(relPath, ignores = DEFAULT_IGNORES) {
+export function getProjectRelativePrefix(projectDir, targetDir) {
+  if (typeof projectDir !== 'string' || typeof targetDir !== 'string' || !targetDir.trim()) {
+    return null;
+  }
+  const root = path.resolve(projectDir);
+  const target = path.resolve(root, targetDir);
+  const rel = path.relative(root, target);
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Returns true if any segment of a normalized relative path matches an ignored
+ * name, OR if the path equals or lies inside any ignored project-relative prefix
+ * (case-insensitive, tolerant of leading `./` and trailing slashes).
+ */
+export function shouldIgnore(relPath, ignores = DEFAULT_IGNORES, ignoredPrefixes = []) {
   const ignoreSet = ignores instanceof Set ? ignores : new Set(ignores);
-  const segments = relPath.replace(/\\/g, '/').split('/');
+  const normPath = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  const segments = normPath.split('/');
   for (const segment of segments) {
     if (ignoreSet.has(segment)) {
       return true;
     }
   }
+
+  if (ignoredPrefixes && ignoredPrefixes.length > 0) {
+    const lowerPath = normPath.toLowerCase();
+    for (const rawPrefix of ignoredPrefixes) {
+      if (typeof rawPrefix !== 'string') {
+        continue;
+      }
+      const cleanPrefix = rawPrefix
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .replace(/^\/+|\/+$/g, '')
+        .toLowerCase();
+      if (!cleanPrefix) {
+        continue;
+      }
+      if (lowerPath === cleanPrefix || lowerPath.startsWith(`${cleanPrefix}/`)) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 

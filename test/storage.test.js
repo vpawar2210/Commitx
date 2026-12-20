@@ -420,4 +420,100 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     assert.equal(loaded3.engine.commit(loaded3.workspace.scan()).created, true);
     assert.equal(loaded3.engine.history().length, 2);
   });
+
+  it('ignores custom local store and backup folders inside the project across scan, commit, status, and diff (case, trailing slash, relative paths)', () => {
+    const projectDir = makeTempDir('commitx-inproj-');
+    // Initialize with relative, mixed-case, trailing-slash local store AND backup inside project
+    const initRes = initProject(projectDir, {
+      storageType: 'local',
+      storePath: './LocalStore/',
+      backupPath: './MyBackup/',
+      maxSizeMb: 20,
+      register: false,
+    });
+    assert.equal(initRes.created, true);
+
+    fs.writeFileSync(path.join(projectDir, 'app.js'), 'console.log("v1");\n');
+
+    // Status before commit must NOT include LocalStore/ or MyBackup/
+    const l1 = loadProject(projectDir);
+    const scanned1 = l1.workspace.scan();
+    assert.deepEqual([...scanned1.keys()], ['app.js']);
+
+    const st1 = l1.engine.status(scanned1);
+    assert.deepEqual(st1.diff.added, ['app.js']);
+
+    // Commit + Push (which creates objects & snapshots inside BOTH ./LocalStore and ./MyBackup)
+    const p1 = l1.engine.push(scanned1, { message: 'v1' });
+    assert.equal(p1.pushed, true);
+    assert.deepEqual(Object.keys(p1.snapshot.files), ['app.js']);
+
+    // Re-scan after both LocalStore/ and MyBackup/ contain objects & snapshots:
+    // neither folder may appear in scan, status, commit, or diff!
+    const l2 = loadProject(projectDir);
+    const scanned2 = l2.workspace.scan();
+    assert.deepEqual([...scanned2.keys()], ['app.js']);
+
+    const st2 = l2.engine.status(scanned2);
+    assert.equal(st2.hasChanges, false);
+    assert.deepEqual(st2.diff, { added: [], modified: [], removed: [] });
+
+    const cNoop = l2.engine.commit(scanned2);
+    assert.equal(cNoop.created, false);
+
+    // Even if passed directly into engine.status/diff/commit with different letter case,
+    // both custom folders must still be ignored cleanly.
+    const diffWithUpper = l2.engine.diff(p1.snapshot.id, {
+      'app.js': 'console.log("v1");\n',
+      'LOCALSTORE/objects/ab/cdef': 'internal',
+      'localstore/snapshots/123.json': 'internal',
+      'MYBACKUP/objects/ab/cdef': 'internal',
+      'mybackup/snapshots/123.json': 'internal',
+    });
+    assert.equal(diffWithUpper.isEmpty, true);
+
+    // Restoring snapshot must NOT delete either LocalStore/ or MyBackup/!
+    fs.writeFileSync(path.join(projectDir, 'app.js'), 'mutated\n');
+    l2.engine.restore(p1.snapshot.id, l2.workspace);
+    assert.equal(fs.readFileSync(path.join(projectDir, 'app.js'), 'utf8'), 'console.log("v1");\n');
+    assert.equal(fs.existsSync(path.join(projectDir, 'LocalStore', 'objects')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'MyBackup', 'snapshots')), true);
+  });
+
+  it('keeps a newly configured backup folder empty until first push and reports a friendly message when backup holds another project history', () => {
+    const projectA = makeTempDir('commitx-pa-');
+    const projectB = makeTempDir('commitx-pb-');
+    const backupDir = path.join(makeTempDir('commitx-bk-empty-'), 'n2backup');
+
+    initProject(projectA, { storageType: 'local', backupPath: backupDir, maxSizeMb: 50, register: false });
+    fs.writeFileSync(path.join(projectA, 'a.txt'), 'hello');
+    const lA1 = loadProject(projectA);
+    lA1.engine.commit(lA1.workspace.scan(), { message: 'first' });
+
+    // Before push: backup folder exists (or has no objects/snapshots yet -> empty!)
+    const beforeEntries = fs.existsSync(backupDir) ? fs.readdirSync(backupDir) : [];
+    assert.deepEqual(beforeEntries, []);
+
+    // After push: objects and snapshot appear in backup, and status shows 0 unpushed
+    const lA2 = loadProject(projectA);
+    const pA = lA2.engine.push(lA2.workspace.scan());
+    assert.equal(pA.pushed, true);
+    assert.equal(fs.existsSync(path.join(backupDir, 'objects')), true);
+    assert.equal(fs.existsSync(path.join(backupDir, 'snapshots', `${pA.snapshot.id}.json`)), true);
+
+    const stAfter = loadProject(projectA).engine.status(loadProject(projectA).workspace.scan());
+    assert.equal(stAfter.unpushedCount, 0);
+
+    // Different project B points at the same backup -> friendly message on push
+    initProject(projectB, { storageType: 'local', backupPath: backupDir, maxSizeMb: 50, register: false });
+    fs.writeFileSync(path.join(projectB, 'b.txt'), 'other project');
+    const lB = loadProject(projectB);
+    assert.throws(
+      () => lB.engine.push(lB.workspace.scan()),
+      (err) =>
+        err instanceof CommitXError &&
+        err.code === 'STORAGE_CHANGED_ELSEWHERE' &&
+        /another project's history\. Choose an empty folder\./i.test(err.message)
+    );
+  });
 });

@@ -12,7 +12,12 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { CommitXEngine, CommitXError, isValidHash, validateMaxSizeMb } from './engine.js';
-import { DEFAULT_IGNORES, validateSafePath, shouldIgnore } from './rules.js';
+import {
+  DEFAULT_IGNORES,
+  validateSafePath,
+  shouldIgnore,
+  getProjectRelativePrefix,
+} from './rules.js';
 
 export const CONFIG_DIR = '.commitx';
 export const CONFIG_FILE = 'config.json';
@@ -241,13 +246,14 @@ export class MemoryStorage {
  *     snapshots/<id>.json
  */
 export class FolderStorage {
-  constructor(rootDir) {
+  constructor(rootDir, options = {}) {
     if (typeof rootDir !== 'string' || rootDir.trim().length === 0) {
       throw new CommitXError('INVALID_INPUT', 'Storage folder path must be a non-empty string.');
     }
     this.rootDir = path.resolve(rootDir);
     this.objectsDir = path.join(this.rootDir, 'objects');
     this.snapshotsDir = path.join(this.rootDir, 'snapshots');
+    this.requireSubdirs = options.requireSubdirs !== false;
   }
 
   static initialize(rootDir) {
@@ -262,6 +268,28 @@ export class FolderStorage {
       );
     }
     return store;
+  }
+
+  /**
+   * Ensures a backup root folder exists and is writable WITHOUT pre-creating
+   * empty objects/ or snapshots/ directories until the first push writes to it.
+   */
+  static ensureDirectory(rootDir) {
+    const resolved = path.resolve(rootDir);
+    try {
+      fs.mkdirSync(resolved, { recursive: true });
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        throw new Error('path is not a directory');
+      }
+      fs.accessSync(resolved, fs.constants.W_OK);
+    } catch (err) {
+      throw new CommitXError(
+        'STORAGE_MISSING',
+        `Cannot use backup folder "${resolved}": ${err.message}`
+      );
+    }
+    return resolved;
   }
 
   _assertAvailable() {
@@ -280,7 +308,10 @@ export class FolderStorage {
         `Store path is not a directory: ${this.rootDir}`
       );
     }
-    if (!fs.existsSync(this.objectsDir) || !fs.existsSync(this.snapshotsDir)) {
+    if (
+      this.requireSubdirs &&
+      (!fs.existsSync(this.objectsDir) || !fs.existsSync(this.snapshotsDir))
+    ) {
       throw new CommitXError(
         'STORAGE_MISSING',
         `Store folder is incomplete (missing objects or snapshots directory): ${this.rootDir}`
@@ -368,6 +399,9 @@ export class FolderStorage {
 
   listSnapshots() {
     this._assertAvailable();
+    if (!this.requireSubdirs && !fs.existsSync(this.snapshotsDir)) {
+      return [];
+    }
     let entries;
     try {
       entries = fs.readdirSync(this.snapshotsDir, { withFileTypes: true });
@@ -474,16 +508,17 @@ export class MemoryWorkspace {
  *    extra tracked files without touching ignored folders (such as .commitx or node_modules)
  */
 export class DiskWorkspace {
-  constructor(projectDir, ignores = DEFAULT_IGNORES) {
+  constructor(projectDir, ignores = DEFAULT_IGNORES, ignoredPrefixes = []) {
     this.projectDir = path.resolve(projectDir);
     this.ignores = new Set(ignores);
+    this.ignoredPrefixes = Array.isArray(ignoredPrefixes) ? ignoredPrefixes : [];
   }
 
   _walkFiles(currentDir, prefix, collector) {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
       const relPosix = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (shouldIgnore(relPosix, this.ignores)) {
+      if (shouldIgnore(relPosix, this.ignores, this.ignoredPrefixes)) {
         continue;
       }
       if (entry.isSymbolicLink()) {
@@ -744,6 +779,18 @@ export function initProject(projectDir, options = {}) {
     }
   }
 
+  if (resolvedStore.toLowerCase() === resolvedProject.toLowerCase()) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Local store folder cannot be the project root folder itself.'
+    );
+  }
+  if (resolvedBackup && resolvedBackup.toLowerCase() === resolvedProject.toLowerCase()) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Backup folder cannot be the project root folder itself.'
+    );
+  }
   if (resolvedBackup && resolvedBackup.toLowerCase() === resolvedStore.toLowerCase()) {
     throw new CommitXError(
       'INVALID_INPUT',
@@ -763,9 +810,9 @@ export function initProject(projectDir, options = {}) {
     };
   }
 
-  // Initialize backup folder first (if configured) so an unwritable backup path fails cleanly
+  // Ensure backup folder is writable first (stays empty until first push)
   if (resolvedBackup) {
-    FolderStorage.initialize(resolvedBackup);
+    FolderStorage.ensureDirectory(resolvedBackup);
   }
   FolderStorage.initialize(resolvedStore);
 
@@ -810,6 +857,12 @@ export function setProjectBackup(projectDir, rawBackupPath) {
   const resolvedStore = resolveStorePath(resolvedProject, config.storePath);
   const resolvedBackup = path.resolve(resolvedProject, rawBackupPath.trim());
 
+  if (resolvedBackup.toLowerCase() === resolvedProject.toLowerCase()) {
+    throw new CommitXError(
+      'INVALID_INPUT',
+      'Backup folder cannot be the project root folder itself.'
+    );
+  }
   if (resolvedBackup.toLowerCase() === resolvedStore.toLowerCase()) {
     throw new CommitXError(
       'INVALID_INPUT',
@@ -817,7 +870,7 @@ export function setProjectBackup(projectDir, rawBackupPath) {
     );
   }
 
-  FolderStorage.initialize(resolvedBackup);
+  FolderStorage.ensureDirectory(resolvedBackup);
 
   const previousBackup = config.backupPath ? path.resolve(config.backupPath) : null;
   config.backupPath = resolvedBackup;
@@ -846,9 +899,23 @@ export function loadProject(projectDir) {
       : null;
   const ignores = Array.isArray(config.ignores) ? config.ignores : DEFAULT_IGNORES;
 
+  const ignoredPrefixes = [];
+  const storePrefix = getProjectRelativePrefix(resolvedProject, resolvedStore);
+  if (storePrefix) {
+    ignoredPrefixes.push(storePrefix);
+  }
+  if (resolvedBackup) {
+    const backupPrefix = getProjectRelativePrefix(resolvedProject, resolvedBackup);
+    if (backupPrefix) {
+      ignoredPrefixes.push(backupPrefix);
+    }
+  }
+
   const storage = new FolderStorage(resolvedStore);
-  const backupStorage = resolvedBackup ? new FolderStorage(resolvedBackup) : null;
-  const workspace = new DiskWorkspace(resolvedProject, ignores);
+  const backupStorage = resolvedBackup
+    ? new FolderStorage(resolvedBackup, { requireSubdirs: false })
+    : null;
+  const workspace = new DiskWorkspace(resolvedProject, ignores, ignoredPrefixes);
   const engine = new CommitXEngine(storage, {
     storageType: config.storageType,
     lastSeenSnapshotId: config.lastSeenSnapshotId ?? null,
@@ -856,6 +923,7 @@ export function loadProject(projectDir) {
     lastSyncedSnapshotId: config.lastSyncedSnapshotId ?? null,
     maxSizeMb: config.maxSizeMb ?? null,
     ignores,
+    ignoredPrefixes,
     onStateChange(snapshotId) {
       config.lastSeenSnapshotId = snapshotId;
       saveProjectConfig(resolvedProject, config);

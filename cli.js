@@ -566,6 +566,8 @@ export async function executeCommand(cmd, args, ctx) {
                 `${result.unpushedCount} local ${result.unpushedCount === 1 ? 'snapshot' : 'snapshots'} not yet pushed to backup`
               )
             );
+          } else {
+            out(ui.info('0 unpushed snapshots (backup up to date)'));
           }
         } else {
           out(ui.info('backup: not configured (run "commitx backup <folder>" to set one)'));

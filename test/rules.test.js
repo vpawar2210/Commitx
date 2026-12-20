@@ -8,6 +8,7 @@ import {
   buildAutoMessage,
   detectProject,
   shouldIgnore,
+  getProjectRelativePrefix,
   validateSafePath,
   describeStorageState,
 } from '../src/rules.js';
@@ -241,6 +242,22 @@ describe('Path validation, ignore rules, and storage state description', () => {
     assert.equal(shouldIgnore('packages/web/node_modules/x.js'), true);
     assert.equal(shouldIgnore('dist/index.js'), true);
     assert.equal(shouldIgnore('src/app.js'), false);
+  });
+
+  it('ignores custom store/backup relative prefixes regardless of case or trailing slash without matching sibling names', () => {
+    const projectRoot = path.resolve('demo-proj');
+    assert.equal(getProjectRelativePrefix(projectRoot, './LocalStore/'), 'LocalStore');
+    assert.equal(getProjectRelativePrefix(projectRoot, 'sub/MyBackup/'), 'sub/MyBackup');
+    assert.equal(getProjectRelativePrefix(projectRoot, '../outside-backup'), null);
+    assert.equal(getProjectRelativePrefix(projectRoot, '.'), null);
+
+    const prefixes = ['./LocalStore/', 'sub/MyBackup/'];
+    assert.equal(shouldIgnore('localstore/objects/ab/cd', undefined, prefixes), true);
+    assert.equal(shouldIgnore('LOCALSTORE/snapshots/1.json', undefined, prefixes), true);
+    assert.equal(shouldIgnore('LocalStore', undefined, prefixes), true);
+    assert.equal(shouldIgnore('SUB/mybackup/objects/11/22', undefined, prefixes), true);
+    assert.equal(shouldIgnore('localstore-notes.txt', undefined, prefixes), false);
+    assert.equal(shouldIgnore('sub/app.js', undefined, prefixes), false);
   });
 
   it('describes storage states clearly', () => {
