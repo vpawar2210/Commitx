@@ -5,7 +5,10 @@
   "type": "module",
   "main": "src/engine.js",
   "bin": {
-    "commitx": "./cli.js"
+    "commitx": "./cli.js",
+    "commit": "./bin/commit.js",
+    "push": "./bin/push.js",
+    "run": "./bin/run.js"
   },
   "engines": {
     "node": ">=20.0.0"
