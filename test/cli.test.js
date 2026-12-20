@@ -641,36 +641,55 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assertNoStackTrace(restoreRes.stderr);
   });
 
-  it('reports FILE_LOCKED with the filename and leaves no partial snapshot when a file is locked during commit', () => {
+  it('reports FILE_LOCKED with the filename and leaves no partial snapshot when a file is locked during commit', (t) => {
     const dir = makeTempDir('commitx-locked-');
     assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
     const lockedPath = path.join(dir, 'locked.txt');
     fs.writeFileSync(lockedPath, 'secret');
 
-    // Hold an exclusive Windows file lock in a child PowerShell process while running commit
-    const psScript = `
-      $f = [IO.File]::Open('${lockedPath.replace(/'/g, "''")}', 'Open', 'ReadWrite', 'None');
-      try {
-        $out = & '${process.execPath.replace(/'/g, "''")}' '${CLI_PATH.replace(/'/g, "''")}' commit 2>&1;
-        $code = $LASTEXITCODE;
-        Write-Output ("EXIT=" + $code);
-        $out | ForEach-Object { Write-Output $_ };
-      } finally {
-        $f.Close();
-      }
-    `;
-    const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psScript], {
-      cwd: dir,
-      env: { ...process.env, COMMITX_HOME: makeTempDir('commitx-home-') },
-      encoding: 'utf8',
-      timeout: 15000,
-    });
+    if (process.platform === 'win32') {
+      // Hold an exclusive Windows file lock in a child PowerShell process while running commit
+      const psScript = `
+        $f = [IO.File]::Open('${lockedPath.replace(/'/g, "''")}', 'Open', 'ReadWrite', 'None');
+        try {
+          $out = & '${process.execPath.replace(/'/g, "''")}' '${CLI_PATH.replace(/'/g, "''")}' commit 2>&1;
+          $code = $LASTEXITCODE;
+          Write-Output ("EXIT=" + $code);
+          $out | ForEach-Object { Write-Output $_ };
+        } finally {
+          $f.Close();
+        }
+      `;
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psScript], {
+        cwd: dir,
+        env: { ...process.env, COMMITX_HOME: makeTempDir('commitx-home-') },
+        encoding: 'utf8',
+        timeout: 15000,
+      });
 
-    const combined = `${res.stdout}\n${res.stderr}`;
-    assert.match(combined, /EXIT=1/);
-    assert.match(combined, /FILE_LOCKED/);
-    assert.match(combined, /locked\.txt/);
-    assertNoStackTrace(combined);
+      const combined = `${res.stdout}\n${res.stderr}`;
+      assert.match(combined, /EXIT=1/);
+      assert.match(combined, /FILE_LOCKED/);
+      assert.match(combined, /locked\.txt/);
+      assertNoStackTrace(combined);
+    } else {
+      if (typeof process.getuid === 'function' && process.getuid() === 0) {
+        t.skip('Cannot trigger EACCES file lock with chmod 000 as root (uid 0)');
+        return;
+      }
+
+      fs.chmodSync(lockedPath, 0o000);
+      try {
+        const res = runCli(['commit'], { cwd: dir });
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, /FILE_LOCKED/);
+        assert.match(res.stderr, /locked\.txt/);
+        assertNoStackTrace(res.stderr);
+      } finally {
+        fs.chmodSync(lockedPath, 0o644);
+      }
+    }
+
     assert.equal(fs.readdirSync(path.join(dir, '.commitx', 'snapshots')).length, 0);
   });
 });
