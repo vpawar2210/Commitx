@@ -20,7 +20,7 @@ import {
   SUPPORTED_PROJECT_CHECKS,
 } from './src/rules.js';
 import { createUI } from './src/ui.js';
-import { startWebServer, openInBrowser } from './src/web.js';
+import { startWebServer, startDemoWebServer, openInBrowser } from './src/web.js';
 
 const VERSION = '1.0.0';
 
@@ -691,50 +691,98 @@ export async function executeCommand(cmd, args, ctx) {
 
       case 'web':
       case 'ui': {
-        out(ui.section(stepNumber, 'WEB VAULT'));
         let port = 4173;
         let shouldOpen = process.env.COMMITX_NO_OPEN !== '1';
+        let isDemo = false;
 
         for (const arg of args) {
           if (arg === '--no-open') {
             shouldOpen = false;
+          } else if (arg === '--demo') {
+            isDemo = true;
           } else {
             const parsedPort = Number(arg);
             if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
               throw new CommitXError(
                 'INVALID_COMMAND',
-                `Invalid port "${arg}". Expected a port number between 0 and 65535 (or --no-open).`
+                `Invalid port "${arg}". Expected a port number between 0 and 65535 (or --demo / --no-open).`
               );
             }
             port = parsedPort;
           }
         }
 
-        const { server, url } = await startWebServer({ projectDir, port });
-        out(ui.ok(`CommitX Offline Web Vault running at ${url} (127.0.0.1 only, read-only)`));
-        out(ui.info(`Project folder: ${projectDir}`));
-        if (shouldOpen) {
-          openInBrowser(url);
-        }
-        out(ui.info('Press Enter (or Ctrl+C) to stop the local web server.'));
+        out(ui.section(stepNumber, isDemo ? 'WEB VAULT (DEMO)' : 'WEB VAULT'));
 
-        await new Promise((resolve) => {
-          let finished = false;
-          const stopServer = () => {
-            if (finished) {
-              return;
-            }
-            finished = true;
-            process.off('SIGINT', stopServer);
-            if (typeof server.closeAllConnections === 'function') {
-              server.closeAllConnections();
-            }
-            server.close(() => resolve());
-          };
-          process.once('SIGINT', stopServer);
-          ask('').then(stopServer);
-        });
-        out(ui.info('Web server stopped.'));
+        const started = isDemo
+          ? await startDemoWebServer({ port })
+          : await startWebServer({ projectDir, port, fallbackOnBusy: true });
+
+        const { server, url } = started;
+        try {
+          if (started.fellBackFromPort !== null && started.fellBackFromPort !== undefined) {
+            out(
+              ui.warn(
+                `Port ${started.fellBackFromPort} was busy; using free local port ${started.port} instead.`
+              )
+            );
+          }
+
+          if (isDemo) {
+            out(ui.ok(`CommitX Demo Web Vault running at ${url} (127.0.0.1 only, read-only)`));
+            out(
+              ui.info(
+                'Isolated temp demo repositories (your real stores and ~/.commitx/web-auth.json are untouched)'
+              )
+            );
+            out(ui.info(`temp:     ${started.demoRoot}`));
+            out(ui.info(`Username: ${started.username}`));
+            out(ui.info(`Password: ${started.password}`));
+          } else {
+            out(ui.ok(`CommitX Offline Web Vault running at ${url} (127.0.0.1 only, read-only)`));
+            out(ui.info(`Project folder: ${projectDir}`));
+          }
+
+          if (shouldOpen) {
+            openInBrowser(url);
+          }
+          out(
+            ui.info(
+              isDemo
+                ? 'Press Enter (or Ctrl+C) to stop and clean up temp demo files.'
+                : 'Press Enter (or Ctrl+C) to stop the local web server.'
+            )
+          );
+
+          await new Promise((resolve) => {
+            let finished = false;
+            const stopServer = () => {
+              if (finished) {
+                return;
+              }
+              finished = true;
+              process.off('SIGINT', stopServer);
+              process.off('SIGTERM', stopServer);
+              if (typeof server.closeAllConnections === 'function') {
+                server.closeAllConnections();
+              }
+              server.close(() => resolve());
+            };
+            process.once('SIGINT', stopServer);
+            process.once('SIGTERM', stopServer);
+            ask('').then(stopServer);
+          });
+        } finally {
+          if (typeof started.cleanup === 'function') {
+            started.cleanup();
+          }
+        }
+
+        out(
+          ui.info(
+            isDemo ? 'Web server stopped and demo temp files cleaned up.' : 'Web server stopped.'
+          )
+        );
         return 0;
       }
 

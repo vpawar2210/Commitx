@@ -9,8 +9,10 @@
  * - Reuses the exact same CommitXEngine, FolderStorage, and SHA-256 verification
  */
 
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { CommitXError, diffFileMaps, sha256 } from './engine.js';
 import {
   getConfigPath,
+  initProject,
   loadProject,
   listRegisteredRepositories,
 } from './storage.js';
@@ -953,14 +956,8 @@ export function createWebServer(options = {}) {
   return server;
 }
 
-/**
- * Starts the CommitX web vault server strictly bound to 127.0.0.1.
- */
-export function startWebServer(options = {}) {
-  const host = '127.0.0.1';
-  const port = options.port !== undefined ? Number(options.port) : 4173;
+function listenOnce(options, host, port) {
   const server = createWebServer(options);
-
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
@@ -968,15 +965,229 @@ export function startWebServer(options = {}) {
       const addr = server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
       const actualHost = typeof addr === 'object' && addr ? addr.address : host;
-      const url = `http://${actualHost}:${actualPort}`;
       resolve({
         server,
         host: actualHost,
         port: actualPort,
-        url,
+        url: `http://${actualHost}:${actualPort}`,
       });
     });
   });
+}
+
+/**
+ * Starts the CommitX web vault server strictly bound to 127.0.0.1.
+ * When `fallbackOnBusy` is true and the requested port is in use, automatically
+ * tries subsequent ports and finally an OS-assigned free port on 127.0.0.1.
+ */
+export async function startWebServer(options = {}) {
+  const host = '127.0.0.1';
+  const requestedPort = options.port !== undefined ? Number(options.port) : 4173;
+  const fallbackOnBusy = Boolean(options.fallbackOnBusy);
+
+  if (!fallbackOnBusy || requestedPort === 0) {
+    return listenOnce(options, host, requestedPort);
+  }
+
+  const candidates = [];
+  for (let offset = 0; offset <= 20; offset += 1) {
+    const p = requestedPort + offset;
+    if (p <= 65535) {
+      candidates.push(p);
+    }
+  }
+  candidates.push(0); // final fallback: OS-assigned free port
+
+  let lastErr = null;
+  for (const candidatePort of candidates) {
+    try {
+      const started = await listenOnce(options, host, candidatePort);
+      return {
+        ...started,
+        fellBackFromPort: candidatePort !== requestedPort ? requestedPort : null,
+      };
+    } catch (err) {
+      if (err && err.code === 'EADDRINUSE') {
+        lastErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr || new Error('Could not bind to any local port on 127.0.0.1.');
+}
+
+/**
+ * Builds an isolated temporary demo workspace containing two sample repositories
+ * (one with 3+ commits showing added, modified, and removed diffs, plus a second
+ * sample repository) and an isolated scrypt auth file with a freshly generated
+ * random password. Never reads or modifies ~/.commitx/web-auth.json or real stores.
+ */
+export function createDemoEnvironment() {
+  const demoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'commitx-demo-'));
+  const authFilePath = path.join(demoRoot, 'demo-auth.json');
+  const repo1Dir = path.join(demoRoot, 'vault-app');
+  const repo2Dir = path.join(demoRoot, 'py-helper');
+
+  fs.mkdirSync(path.join(repo1Dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repo1Dir, 'styles'), { recursive: true });
+  fs.mkdirSync(repo2Dir, { recursive: true });
+
+  // Sample Repo 1: vault-app (3 commits showcasing added, modified, removed, and nested dirs)
+  initProject(repo1Dir, {
+    storageType: 'local',
+    maxSizeMb: 50,
+    register: false,
+  });
+
+  // Commit 1
+  fs.writeFileSync(
+    path.join(repo1Dir, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'vault-app',
+        version: '1.0.0',
+        scripts: { start: 'node src/app.js' },
+      },
+      null,
+      2
+    ) + '\n'
+  );
+  fs.writeFileSync(
+    path.join(repo1Dir, 'README.md'),
+    '# Vault App\n\nSample Node.js repository for CommitX demo.\n'
+  );
+  fs.writeFileSync(
+    path.join(repo1Dir, 'src', 'app.js'),
+    'const version = 1;\nconsole.log("Vault App v" + version);\n'
+  );
+  fs.writeFileSync(path.join(repo1Dir, 'scratch.txt'), 'temporary draft notes\n');
+  let loaded1 = loadProject(repo1Dir);
+  loaded1.engine.commit(loaded1.workspace.scan(), {
+    message: 'Initial project scaffold',
+  });
+
+  // Commit 2
+  fs.writeFileSync(
+    path.join(repo1Dir, 'src', 'utils.js'),
+    'export function formatTag(name, ver) {\n  return `${name} // v${ver}`;\n}\n'
+  );
+  fs.writeFileSync(
+    path.join(repo1Dir, 'src', 'app.js'),
+    'import { formatTag } from "./utils.js";\nconst version = 2;\nconsole.log(formatTag("Vault App", version));\n'
+  );
+  loaded1 = loadProject(repo1Dir);
+  loaded1.engine.commit(loaded1.workspace.scan(), {
+    message: 'Add formatTag utility and update app.js',
+  });
+
+  // Commit 3
+  fs.writeFileSync(
+    path.join(repo1Dir, 'styles', 'theme.css'),
+    ':root {\n  --bg: #070b11;\n  --accent: #22d3ee;\n}\n'
+  );
+  fs.writeFileSync(
+    path.join(repo1Dir, 'README.md'),
+    '# Vault App\n\nSample Node.js repository for CommitX demo.\n\n## Run\n\nType `run` inside the project folder.\n'
+  );
+  fs.rmSync(path.join(repo1Dir, 'scratch.txt'));
+  loaded1 = loadProject(repo1Dir);
+  loaded1.engine.commit(loaded1.workspace.scan(), {
+    message: 'Add cyberpunk theme, update README, and remove scratch.txt',
+  });
+
+  // Sample Repo 2: py-helper (2 commits)
+  initProject(repo2Dir, {
+    storageType: 'local',
+    maxSizeMb: 10,
+    register: false,
+  });
+  fs.writeFileSync(
+    path.join(repo2Dir, 'main.py'),
+    'def greet(name):\n    return f"Hello, {name}!"\n\nif __name__ == "__main__":\n    print(greet("CommitX"))\n'
+  );
+  let loaded2 = loadProject(repo2Dir);
+  loaded2.engine.commit(loaded2.workspace.scan(), {
+    message: 'Add initial Python entry script',
+  });
+
+  fs.writeFileSync(
+    path.join(repo2Dir, 'README.md'),
+    '# Python Helper\n\nSecond sample repository demonstrating multi-repo browsing.\n'
+  );
+  fs.writeFileSync(
+    path.join(repo2Dir, 'main.py'),
+    'def greet(name):\n    return f"COMMITX // Hello, {name}!"\n\nif __name__ == "__main__":\n    print(greet("Judge"))\n'
+  );
+  loaded2 = loadProject(repo2Dir);
+  loaded2.engine.commit(loaded2.workspace.scan());
+
+  // Isolated demo login with freshly generated random password (never touches ~/.commitx/web-auth.json)
+  const username = 'demo';
+  const password = crypto.randomBytes(9).toString('base64url');
+  const authStore = new AuthStore({ authFilePath });
+  authStore.setup(username, password);
+
+  let cleaned = false;
+  function cleanup() {
+    if (cleaned) {
+      return;
+    }
+    cleaned = true;
+    try {
+      fs.rmSync(demoRoot, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error if already removed
+    }
+  }
+
+  return {
+    demoRoot,
+    authFilePath,
+    authStore,
+    username,
+    password,
+    repoDirs: [repo1Dir, repo2Dir],
+    cleanup,
+  };
+}
+
+/**
+ * Starts the offline read-only web vault in isolated demo mode on 127.0.0.1.
+ * Automatically chooses another free port if the requested port is busy and
+ * deletes all temporary demo files when the server closes.
+ */
+export async function startDemoWebServer(options = {}) {
+  const demo = createDemoEnvironment();
+  const requestedPort = options.port !== undefined ? Number(options.port) : 4173;
+
+  try {
+    const started = await startWebServer({
+      projectDir: demo.repoDirs[0],
+      repoDirs: demo.repoDirs,
+      includeRegistry: false,
+      authStore: demo.authStore,
+      port: requestedPort,
+      fallbackOnBusy: true,
+    });
+
+    started.server.once('close', () => {
+      demo.cleanup();
+    });
+
+    return {
+      ...started,
+      demoRoot: demo.demoRoot,
+      username: demo.username,
+      password: demo.password,
+      repoDirs: demo.repoDirs,
+      cleanup: demo.cleanup,
+    };
+  } catch (err) {
+    demo.cleanup();
+    throw err;
+  }
 }
 
 function isDirectExecution() {
@@ -998,6 +1209,7 @@ if (isDirectExecution()) {
   let projectDir = process.cwd();
   let port = Number(process.env.PORT || 4173);
   let shouldOpen = process.env.COMMITX_NO_OPEN !== '1';
+  let isDemo = false;
 
   for (let i = 0; i < args.length; i += 1) {
     if ((args[i] === '--dir' || args[i] === '-d') && args[i + 1]) {
@@ -1008,13 +1220,30 @@ if (isDirectExecution()) {
       i += 1;
     } else if (args[i] === '--no-open') {
       shouldOpen = false;
+    } else if (args[i] === '--demo') {
+      isDemo = true;
     }
   }
 
-  startWebServer({ projectDir, port }).then(
-    ({ server, url }) => {
-      process.stdout.write(`  COMMITX // offline read-only web vault\n`);
-      process.stdout.write(`  dir   ${path.resolve(projectDir)}\n`);
+  const starter = isDemo
+    ? startDemoWebServer({ port })
+    : startWebServer({ projectDir, port, fallbackOnBusy: true });
+
+  starter.then(
+    (started) => {
+      const { server, url } = started;
+      process.stdout.write(
+        isDemo
+          ? `  COMMITX // offline demo web vault\n`
+          : `  COMMITX // offline read-only web vault\n`
+      );
+      if (isDemo) {
+        process.stdout.write(`  temp      ${started.demoRoot}\n`);
+        process.stdout.write(`  Username: ${started.username}\n`);
+        process.stdout.write(`  Password: ${started.password}\n`);
+      } else {
+        process.stdout.write(`  dir   ${path.resolve(projectDir)}\n`);
+      }
       process.stdout.write(`  url   ${url} (127.0.0.1 only)\n`);
       process.stdout.write(`  Press Ctrl+C to stop.\n`);
       if (shouldOpen) {
@@ -1025,7 +1254,14 @@ if (isDirectExecution()) {
           server.closeAllConnections();
         }
         server.close(() => {
-          process.stdout.write('  Web server stopped.\n');
+          if (typeof started.cleanup === 'function') {
+            started.cleanup();
+          }
+          process.stdout.write(
+            isDemo
+              ? '  Web server stopped and demo temp files cleaned up.\n'
+              : '  Web server stopped.\n'
+          );
           process.exit(0);
         });
       };

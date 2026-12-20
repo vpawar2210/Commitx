@@ -161,7 +161,7 @@ export function createUI(options = {}) {
       ['diff <id> [id2]', 'Compare snapshot with folder (or two snapshots)'],
       ['restore <id>', 'Verify all hashes and restore exact snapshot files'],
       ['run', 'Auto-detect & run project (bare: run)'],
-      ['web [port]', 'Open offline read-only GitHub-style web UI (127.0.0.1)'],
+      ['web [--demo]', 'Offline read-only web UI on 127.0.0.1 (--demo for sample)'],
       ['help', 'Show this command list'],
       ['exit', 'Close CommitX prompt'],
     ];

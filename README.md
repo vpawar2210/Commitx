@@ -26,6 +26,29 @@ npm link
 
 > **Setup note:** `npm link` cannot display interactive questions during installation, so CommitX asks your storage questions (local store folder, optional backup folder, and maximum size in MB) on the first run of `commitx init`, and asks you to create a local web username & password on the first visit to `commitx web`.
 
+---
+
+## For Judges: Quick Verification & Demo
+
+No installation of third-party packages, accounts, or internet access is required:
+
+```bash
+git clone https://github.com/vpawar2210/Commitx.git
+cd Commitx
+npm test                 # runs all 109 automated tests across 11 suites
+node cli.js web --demo   # or `commitx web --demo` after `npm link`
+```
+
+What `commitx web --demo` does:
+1. Creates an isolated temporary folder containing two sample repositories: `vault-app` (3 commits with added, modified, and removed diffs) and `py-helper` (2 commits).
+2. Starts the offline read-only web UI strictly on `127.0.0.1` (automatically choosing another free local port if `4173` is busy) and opens your browser.
+3. Prints the demo username (`demo`) and a freshly generated random password in the terminal.
+4. Never reads or changes `~/.commitx/web-auth.json` or any of your real repositories.
+5. Sign in with the printed credentials to inspect **Repositories**, **Files** (including older snapshots), **Commits**, and **Commit Diffs**.
+6. Press **Enter** or **Ctrl+C** in the terminal to stop the server and automatically delete all temporary demo files.
+
+---
+
 ### Everyday Workflow (Bare Global Commands)
 
 ```bash
@@ -94,7 +117,7 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
 
 ## Running the Test Suite
 
-One command runs all **105 tests** across 11 suites using Node's built-in test runner:
+One command runs all **109 tests** across 11 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -117,7 +140,7 @@ npm test
 | `commitx diff <id> [id2]` | — | Shows added, modified, and removed files between a snapshot and the working folder (or two snapshots) | Snapshot ID is unknown, ambiguous, malformed, or manifest is corrupted |
 | `commitx restore <id>` | — | Two-pass restore from the local store: verifies manifest hash, paths, and every object's SHA-256 before writing anything | Any stored file fails SHA-256 verification, manifest is tampered, ID is unknown/malformed, or local store is missing/changed elsewhere |
 | `commitx run` | `run` | Auto-detects Node, static HTML, Python, Go, Rust, or Makefile projects, prints the chosen command, and runs immediately | No known project type matches (lists every stack it checked) |
-| `commitx web [port]` | — | Starts the offline read-only GitHub-style web vault on `127.0.0.1` and opens the browser (`--no-open` skips auto-open) | Invalid port number |
+| `commitx web [--demo] [port]` | — | Starts the offline read-only GitHub-style web vault on `127.0.0.1` (auto-picks another port if busy) and opens the browser; `--demo` launches isolated temp sample repos with a fresh random password and cleans up on exit (`--no-open` skips auto-open) | Invalid port number |
 
 ---
 
@@ -136,7 +159,7 @@ commitx/
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test (105 tests across 11 suites)
+  test/             Automated test suites for node --test (109 tests across 11 suites)
 ```
 
 ---
@@ -151,7 +174,7 @@ commitx/
 
 ---
 
-## Precision Test Index (All 105 Tests Mapped 1-to-1)
+## Precision Test Index (All 109 Tests Mapped 1-to-1)
 
 Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
@@ -242,7 +265,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `logs in, rejects wrong credentials, expires sessions, and clears cookie on logout`
 - `locks login after repeated wrong passwords and unlocks after lockout window`
 
-### `test/cli.test.js` (18 tests)
+### `test/cli.test.js` (19 tests)
 - `parses plain words, quoted arguments, and preserves Windows backslashes`
 - `rejects unclosed quotes cleanly`
 - `exposes commitx, commit, push, and run bin entries in package.json and runs bare commands`
@@ -261,8 +284,9 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `supports interactive prompt mode with multiple commands and recovers from bad input`
 - `rejects unknown commands with help text and exit code 1, and rejects missing arguments`
 - `ignores in-project custom local store and backup folders in CLI status, commit, diff, and push`
+- `runs commitx web --demo from an uninitialized folder, prints demo login, handles busy port, and cleans up temp files`
 
-### `test/web.test.js` (10 tests)
+### `test/web.test.js` (13 tests)
 - `binds strictly to 127.0.0.1, serves local assets with strict CSP, and blocks path traversal`
 - `bundles all web assets locally with zero external URLs, CDNs, or Google Fonts`
 - `enforces scrypt login, HttpOnly SameSite=Strict session cookies, logout, and read-only API`
@@ -273,6 +297,9 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `handles an empty repository cleanly and loads 100+ snapshots fast`
 - `matches CLI history and diff output identically against web API commits and commit diffs`
 - `closes active connections and releases port immediately when stopped`
+- `demo mode creates 2 sample repos (one with 3+ commits), generates fresh random passwords, and serves on 127.0.0.1`
+- `demo mode uses isolated temp data and never reads or modifies ~/.commitx/web-auth.json or real stores`
+- `demo mode picks another free 127.0.0.1 port automatically when the requested port is busy`
 
 ---
 
@@ -283,6 +310,7 @@ CommitX is intentionally small and honest about what it does not do:
 - **Bare global command names (`commit`, `push`, `run`):** `npm link` registers `commit`, `push`, and `run` on your `PATH` alongside `commitx`. If you already have another tool or shell alias with one of those names, `npm link` may conflict or shadow it; you can always invoke `commitx commit`, `commitx push`, and `commitx run` explicitly.
 - **One-way backup push (no pull or merge):** `push` copies missing verified snapshots and objects from the local store to the configured backup folder. If another machine already pushed to the same backup folder (`changed-elsewhere`), CommitX stops and warns rather than pulling or merging.
 - **Backup verification cost on large backups:** `push` verifies existing backup object hashes before writing new snapshots so corruption in the backup is caught loudly; on very large backup stores, this takes longer proportionally to total stored bytes.
+- **No public/private visibility setting:** CommitX has no public or private repository toggle and no multi-user permission model. Anyone who signs in with the single local web login on `127.0.0.1` can view all registered repositories (in `--demo` mode, only the isolated temporary sample repositories are visible).
 - **Web login protects the web page only — files on disk are NOT encrypted:** The `scryptSync` username/password and `HttpOnly; SameSite=Strict` cookie protect access to the local `127.0.0.1` web viewer only. Stored snapshots, objects, and project files inside the local or backup folder remain plain unencrypted files, so anyone with disk or Drive-folder access can read them.
 - **Single global login lockout counter on `127.0.0.1`:** Because `commitx web` listens only on `127.0.0.1`, all local requests come from the same machine and share **one in-memory failure counter**. **5 consecutive failed logins** lock out login for **60 seconds** (`HTTP 429 Too Many Requests` with `Retry-After`). Any local process or browser tab guessing wrong 5 times will lock you out of the web page for 60 seconds (or until `commitx web` is restarted, since the counter and sessions live in memory).
 - **No branches or tags:** History is a single linear chain of snapshots.

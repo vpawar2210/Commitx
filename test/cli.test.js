@@ -1,6 +1,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -569,5 +570,44 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.equal(st2.stdout.includes('local/'), false);
     assert.equal(st2.stdout.includes('bk/'), false);
     assert.match(st2.stdout, /0 unpushed/i);
+  });
+
+  it('runs commitx web --demo from an uninitialized folder, prints demo login, handles busy port, and cleans up temp files', async () => {
+    const emptyDir = makeTempDir('commitx-cli-demo-cwd-');
+    const fakeHome = makeTempDir('commitx-cli-demo-home-');
+
+    // Occupy a port on 127.0.0.1 to prove CLI demo mode picks another port cleanly
+    const blocker = http.createServer((_req, res) => res.end('busy'));
+    await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    const busyPort = blocker.address().port;
+
+    let res;
+    try {
+      res = runCli(['web', '--demo', String(busyPort), '--no-open'], {
+        cwd: emptyDir,
+        commitxHome: fakeHome,
+        input: '\n',
+      });
+    } finally {
+      await new Promise((resolve) => blocker.close(() => resolve()));
+    }
+
+    assert.equal(res.status, 0, `stderr:\n${res.stderr}`);
+    assert.match(res.stdout, /http:\/\/127\.0\.0\.1:(\d+)/);
+    const chosenPort = Number(res.stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/)[1]);
+    assert.notEqual(chosenPort, busyPort);
+    assert.match(res.stdout, /Username:\s+\S+/);
+    assert.match(res.stdout, /Password:\s+\S+/);
+    assert.match(res.stdout, /cleaned up/i);
+
+    // Must never touch COMMITX_HOME/web-auth.json or repos.json
+    assert.equal(fs.existsSync(path.join(fakeHome, 'web-auth.json')), false);
+    assert.equal(fs.existsSync(path.join(fakeHome, 'repos.json')), false);
+
+    // If demo temp path is printed, verify it no longer exists after exit
+    const tempMatch = res.stdout.match(/temp:\s+(.+)/i);
+    if (tempMatch) {
+      assert.equal(fs.existsSync(tempMatch[1].trim()), false);
+    }
   });
 });

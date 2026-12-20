@@ -6,8 +6,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import http from 'node:http';
 import { initProject, loadProject } from '../src/storage.js';
-import { startWebServer, computeUnifiedDiff } from '../src/web.js';
+import { startWebServer, startDemoWebServer, computeUnifiedDiff } from '../src/web.js';
 
 const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli.js');
 
@@ -472,5 +473,144 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     });
     activeServers.push(restarted.server);
     assert.equal(restarted.port, started.port);
+  });
+
+  it('demo mode creates 2 sample repos (one with 3+ commits), generates fresh random passwords, and serves on 127.0.0.1', async () => {
+    const demo1 = await startDemoWebServer({ port: 0 });
+    const demo2 = await startDemoWebServer({ port: 0 });
+
+    try {
+      assert.equal(demo1.host, '127.0.0.1');
+      assert.match(demo1.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.equal(typeof demo1.username, 'string');
+      assert.ok(demo1.username.length >= 2);
+      assert.equal(typeof demo1.password, 'string');
+      assert.ok(demo1.password.length >= 10);
+      assert.notEqual(demo1.password, demo2.password);
+      assert.equal(fs.existsSync(demo1.demoRoot), true);
+
+      // Sign in with generated demo credentials
+      const loginRes = await fetch(`${demo1.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: demo1.username, password: demo1.password }),
+      });
+      assert.equal(loginRes.status, 200);
+      const setCookie = loginRes.headers.get('set-cookie');
+      assert.match(setCookie, /HttpOnly/);
+      assert.match(setCookie, /SameSite=Strict/);
+      const cookie = extractCookiePair(setCookie);
+
+      const { repos } = await (
+        await fetch(`${demo1.url}/api/repos`, { headers: { Cookie: cookie } })
+      ).json();
+      assert.equal(repos.length, 2);
+      assert.equal(
+        repos.some((r) => r.commitCount >= 3),
+        true,
+        'Expected at least one demo repo with 3 or more commits'
+      );
+    } finally {
+      demo1.server.closeAllConnections();
+      await new Promise((resolve) => demo1.server.close(() => resolve()));
+      demo2.server.closeAllConnections();
+      await new Promise((resolve) => demo2.server.close(() => resolve()));
+    }
+
+    // Temp directories are cleaned up automatically on close
+    assert.equal(fs.existsSync(demo1.demoRoot), false);
+    assert.equal(fs.existsSync(demo2.demoRoot), false);
+  });
+
+  it('demo mode uses isolated temp data and never reads or modifies ~/.commitx/web-auth.json or real stores', async () => {
+    const fakeHome = makeTempDir('commitx-real-home-');
+    const realRepo = makeTempDir('commitx-real-repo-');
+    const prevHome = process.env.COMMITX_HOME;
+    process.env.COMMITX_HOME = fakeHome;
+
+    try {
+      // Seed a real repo and a real web-auth.json inside COMMITX_HOME
+      initProject(realRepo, { storageType: 'local', maxSizeMb: 50, register: true });
+      fs.writeFileSync(path.join(realRepo, 'real.txt'), 'real user secret data\n');
+      const loaded = loadProject(realRepo);
+      loaded.engine.commit(loaded.workspace.scan(), { message: 'real private commit' });
+
+      const realAuthPath = path.join(fakeHome, 'web-auth.json');
+      const realAuthContent = JSON.stringify({
+        username: 'realuser',
+        salt: '00'.repeat(16),
+        hash: '11'.repeat(64),
+      });
+      fs.writeFileSync(realAuthPath, realAuthContent);
+      const realReposBefore = fs.readFileSync(path.join(fakeHome, 'repos.json'), 'utf8');
+
+      const demo = await startDemoWebServer({ port: 0 });
+      try {
+        // Real auth credentials must NOT work on the demo server
+        const badLogin = await fetch(`${demo.url}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'realuser', password: demo.password }),
+        });
+        assert.equal(badLogin.status, 401);
+
+        // Demo login sees ONLY demo repos — never the user's real repo
+        const okLogin = await fetch(`${demo.url}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: demo.username, password: demo.password }),
+        });
+        const cookie = extractCookiePair(okLogin.headers.get('set-cookie'));
+        const { repos } = await (
+          await fetch(`${demo.url}/api/repos`, { headers: { Cookie: cookie } })
+        ).json();
+        assert.equal(repos.length, 2);
+        assert.equal(
+          repos.some((r) => path.resolve(r.projectDir) === path.resolve(realRepo)),
+          false
+        );
+      } finally {
+        demo.server.closeAllConnections();
+        await new Promise((resolve) => demo.server.close(() => resolve()));
+      }
+
+      // Real auth file, real repos registry, and real repo store are completely untouched
+      assert.equal(fs.readFileSync(realAuthPath, 'utf8'), realAuthContent);
+      assert.equal(fs.readFileSync(path.join(fakeHome, 'repos.json'), 'utf8'), realReposBefore);
+      assert.equal(fs.existsSync(demo.demoRoot), false);
+    } finally {
+      if (prevHome === undefined) {
+        delete process.env.COMMITX_HOME;
+      } else {
+        process.env.COMMITX_HOME = prevHome;
+      }
+    }
+  });
+
+  it('demo mode picks another free 127.0.0.1 port automatically when the requested port is busy', async () => {
+    // Occupy an ephemeral port on 127.0.0.1
+    const blocker = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end('busy');
+    });
+    await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    const busyPort = blocker.address().port;
+
+    let demo = null;
+    try {
+      demo = await startDemoWebServer({ port: busyPort });
+      assert.equal(demo.host, '127.0.0.1');
+      assert.notEqual(demo.port, busyPort);
+
+      const statusRes = await fetch(`${demo.url}/api/auth/status`);
+      assert.equal(statusRes.status, 200);
+    } finally {
+      if (demo) {
+        demo.server.closeAllConnections();
+        await new Promise((resolve) => demo.server.close(() => resolve()));
+      }
+      await new Promise((resolve) => blocker.close(() => resolve()));
+    }
+    assert.equal(fs.existsSync(demo.demoRoot), false);
   });
 });
