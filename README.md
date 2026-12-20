@@ -2,9 +2,66 @@
 
 > **Code Olympics Winter Championship 2026 — Precision Lane**
 
-CommitX is a zero-dependency version-control vault for the terminal written in plain Node.js. It saves verified snapshots locally with `commit`, backs them up to an optional local or Google Drive-synced folder with `push` (auto-committing changes and verifying every SHA-256 hash), enforces a configurable storage size limit in MB, re-checks every stored file's hash before restoring, runs projects automatically with `run`, and includes a read-only offline GitHub-style web UI bound strictly to `127.0.0.1`.
+Simple, offline, SHA-256 verified version history for the terminal — written in plain Node.js with zero external packages.
 
-No AI model is used anywhere inside CommitX: every automatic decision is a deterministic rule backed by automated tests.
+---
+
+## Git, simplified
+
+CommitX is not a Git wrapper and is **not compatible with `.git` repositories**. `push` backs up snapshots to **your own backup folder** (local disk or a folder synced by Google Drive for Desktop), not to GitHub.
+
+| Task | In Git | In CommitX |
+| --- | --- | --- |
+| Initialize a project | `git init` | `commitx init` |
+| Save a snapshot locally | `git add .` then `git commit -m "..."` | `commit` (or `commitx commit`) |
+| Back up to another folder | `git remote add ...` then `git push` | `push` (auto-commits changes, copies & verifies backup) |
+| Check what changed | `git status` | `commitx status` |
+| Compare changes | `git diff` | `commitx diff <id>` |
+| View snapshot history | `git log` | `commitx history` |
+| Restore an old version | `git checkout` / `git restore` | `commitx restore <id>` (two-pass SHA-256 verified) |
+| Run the project | *(not built in)* | `run` (or `commitx run`, rule-based detection) |
+| Browse repos & diffs offline | *(requires GitHub / host)* | `commitx web` (read-only `127.0.0.1` UI) |
+
+---
+
+## Why use it
+
+- **Fewer steps:** One word (`commit` or `push`) scans, builds a rule-based message if you omit one, writes atomically, and verifies every file.
+- **Fully offline:** Works with no internet, no account, and no cloud API tokens.
+- **SHA-256 verified:** Every file is stored by its SHA-256 content hash and re-checked on write, `push`, `web` view, and `restore`.
+- **Your storage, with a size cap:** Choose your local store folder, an optional backup folder (local or Drive-synced), and a maximum size in MB enforced before writing.
+- **Automatic messages & project runner:** Deterministic, testable rules — no AI models anywhere.
+- **Zero dependencies & tested:** Plain Node.js 20+ built-in modules only, backed by **109 automated tests** via `npm test`.
+
+---
+
+## Security
+
+**What is protected:**
+- **Local-only data & network:** Data stays on your machine; `commitx web` binds strictly to `127.0.0.1` and sets `Content-Security-Policy: default-src 'self'` with zero external requests, CDNs, or remote fonts.
+- **Web authentication:** Passwords are hashed with `crypto.scryptSync` and a per-user 16-byte random salt, verified with `crypto.timingSafeEqual`, and stored outside the project (`~/.commitx/web-auth.json`).
+- **Session & brute-force protection:** Sessions use `HttpOnly; SameSite=Strict` cookies; `Cache-Control: no-store` plus DOM clearing on logout prevents Back-button data leaks; **5 consecutive wrong logins** trigger a **60-second `HTTP 429` lockout** with `Retry-After`.
+- **Read-only web UI:** Write methods on `/api/repos*` are rejected with `405 READ_ONLY`.
+- **Tamper & corruption safety:** Every write uses a temporary file + `fsyncSync` + atomic rename; `restore` verifies the manifest hash, paths, and all object SHA-256 hashes in Pass 1 before touching the project folder in Pass 2.
+
+**What is NOT protected:**
+- **Files on disk are not encrypted:** Stored objects, snapshot manifests, and project files inside local or backup folders are plain unencrypted files.
+- **Login protects the web page only:** Anyone with filesystem or Drive-folder access can read the files directly.
+- **Single global lockout counter:** Because all requests arrive from `127.0.0.1`, the 5-attempt lockout counter is shared across the whole machine in memory (restarting `commitx web` resets it).
+
+---
+
+## Scope for the future: cloud storage
+
+`src/engine.js` never touches the disk directly — it talks strictly to a **6-method storage adapter** (`has`, `get`, `put`, `readSnapshot`, `writeSnapshot`, `listSnapshots`). Today, only two adapters exist:
+- `MemoryStorage` (in-memory adapter for tests)
+- `FolderStorage` (local folders and Google Drive for Desktop synced folders)
+
+Because the engine is decoupled from disk I/O, new storage backends can be added without changing the core engine. The following future items are **NOT BUILT** in this version:
+- **NOT BUILT:** Direct cloud API adapters (Google Drive REST API, S3, Dropbox)
+- **NOT BUILT:** Passphrase encryption for stored objects and manifests
+- **NOT BUILT:** `clone` and `pull` commands
+- **NOT BUILT:** Public/private repository visibility settings and multi-user permissions
 
 ---
 
