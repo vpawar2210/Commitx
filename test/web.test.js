@@ -613,4 +613,59 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     }
     assert.equal(fs.existsSync(demo.demoRoot), false);
   });
+
+  it('rejects requests with untrusted, missing, or IPv6 Host headers and allows 127.0.0.1 and localhost', async () => {
+    const dir = makeTempDir();
+    const { port, url } = await startIsolatedServer(dir);
+
+    // Valid Host headers work (including odd-case localhost)
+    const ok1 = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port, path: '/api/auth/status', headers: { Host: `127.0.0.1:${port}` } },
+        (res) => resolve(res.statusCode)
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(ok1, 200);
+
+    const ok2 = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port, path: '/api/auth/status', headers: { Host: `LOCALHOST:${port}` } },
+        (res) => resolve(res.statusCode)
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(ok2, 200);
+
+    // Untrusted, missing, wrong-port, or IPv6 Host headers are rejected with 403 or 421
+    for (const badHost of ['evil.example', `evil.example:${port}`, `[::1]:${port}`, `127.0.0.1:9999`, null]) {
+      const status = await new Promise((resolve, reject) => {
+        const headers = badHost === null ? {} : { Host: badHost };
+        const req = http.request(
+          { host: '127.0.0.1', port, path: '/api/auth/status', headers },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          }
+        );
+        // Prevent Node's http.request from auto-adding Host when testing missing Host
+        if (badHost === null) {
+          req.removeHeader('Host');
+        }
+        req.on('error', reject);
+        req.end();
+      });
+      const allowedStatuses = badHost === null ? [400, 403, 421] : [403, 421];
+      assert.equal(
+        allowedStatuses.includes(status),
+        true,
+        `Expected ${allowedStatuses.join('/')} for Host=${String(badHost)}, got ${status}`
+      );
+    }
+
+    // Normal fetch still works
+    assert.equal((await fetch(`${url}/api/auth/status`)).status, 200);
+  });
 });

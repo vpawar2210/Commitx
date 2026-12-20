@@ -174,7 +174,7 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
 
 ## Running the Test Suite
 
-One command runs all **109 tests** across 11 suites using Node's built-in test runner:
+One command runs all **114 tests** across 11 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -216,7 +216,7 @@ commitx/
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test (109 tests across 11 suites)
+  test/             Automated test suites for node --test (114 tests across 11 suites)
 ```
 
 ---
@@ -231,11 +231,11 @@ commitx/
 
 ---
 
-## Precision Test Index (All 109 Tests Mapped 1-to-1)
+## Precision Test Index (All 114 Tests Mapped 1-to-1)
 
 Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
-### `test/engine.test.js` (34 tests)
+### `test/engine.test.js` (35 tests)
 - `starts with empty history and ready state on a fresh store`
 - `returns a defined message without crashing when committing an empty folder`
 - `commits files to local store, generates an auto message, and verifies every object`
@@ -256,6 +256,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `refuses restore when any stored object is corrupted and writes nothing to workspace`
 - `refuses restore when a snapshot manifest itself has been tampered with`
 - `refuses restore when a stored object is missing`
+- `reports CORRUPTED_SNAPSHOT naming the missing parent id when a middle snapshot is deleted`
 - `stops commit and restore when local storage is missing (unmounted)`
 - `stops commit and restore when local storage changed elsewhere`
 - `detects concurrent forked tips in storage as changed-elsewhere`
@@ -271,7 +272,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `refuses push when projected size exceeds maxSizeMb without writing to local or backup`
 - `refuses push when the backup is already ahead (changed elsewhere)`
 
-### `test/storage.test.js` (20 tests)
+### `test/storage.test.js` (21 tests)
 - `init on a fresh folder creates local store with empty history`
 - `init run twice keeps existing snapshots and returns a warning`
 - `throws NOT_INITIALIZED when loading a folder before init`
@@ -288,7 +289,8 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `atomicWriteFile overwrites target cleanly and leaves no temp files`
 - `DiskWorkspace refuses any path escaping the project folder on apply`
 - `persists maxSizeMb in config.json and refuses disk commit exceeding limit`
-- `rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG`
+- `rejects non-numeric, null, zero, or negative maxSizeMb in config.json with INVALID_CONFIG`
+- `cleans up stale .tmp-* files older than 10 minutes on commit/push while preserving fresh concurrent .tmp-* files`
 - `leaves zero objects, snapshots, or temp files when first commit exceeds maxSizeMb, and allows deduplicated re-commit within limit`
 - `ignores custom local store and backup folders inside the project across scan, commit, status, and diff (case, trailing slash, relative paths)`
 - `keeps a newly configured backup folder empty until first push and reports a friendly message when backup holds another project history`
@@ -322,7 +324,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `logs in, rejects wrong credentials, expires sessions, and clears cookie on logout`
 - `locks login after repeated wrong passwords and unlocks after lockout window`
 
-### `test/cli.test.js` (19 tests)
+### `test/cli.test.js` (21 tests)
 - `parses plain words, quoted arguments, and preserves Windows backslashes`
 - `rejects unclosed quotes cleanly`
 - `exposes commitx, commit, push, and run bin entries in package.json and runs bare commands`
@@ -342,8 +344,10 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `rejects unknown commands with help text and exit code 1, and rejects missing arguments`
 - `ignores in-project custom local store and backup folders in CLI status, commit, diff, and push`
 - `runs commitx web --demo from an uninitialized folder, prints demo login, handles busy port, and cleans up temp files`
+- `prints a broken-chain warning in history and CORRUPTED_SNAPSHOT on restore when a middle snapshot is deleted`
+- `reports FILE_LOCKED with the filename and leaves no partial snapshot when a file is locked during commit`
 
-### `test/web.test.js` (13 tests)
+### `test/web.test.js` (14 tests)
 - `binds strictly to 127.0.0.1, serves local assets with strict CSP, and blocks path traversal`
 - `bundles all web assets locally with zero external URLs, CDNs, or Google Fonts`
 - `enforces scrypt login, HttpOnly SameSite=Strict session cookies, logout, and read-only API`
@@ -357,6 +361,7 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `demo mode creates 2 sample repos (one with 3+ commits), generates fresh random passwords, and serves on 127.0.0.1`
 - `demo mode uses isolated temp data and never reads or modifies ~/.commitx/web-auth.json or real stores`
 - `demo mode picks another free 127.0.0.1 port automatically when the requested port is busy`
+- `rejects requests with untrusted, missing, or IPv6 Host headers and allows 127.0.0.1 and localhost`
 
 ---
 
@@ -376,7 +381,8 @@ CommitX is intentionally small and honest about what it does not do:
 - **Limited project detection:** `run` recognizes only the six explicit project rules (Node `package.json`, static `index.html`, Python `main.py`/`app.py`, Go `go.mod`/`main.go`, Rust `Cargo.toml`, and `Makefile`). Running projects still requires the corresponding runtime (`node`/`npm`, `python`, `go`, `cargo`, `make`) on the machine; Node projects with missing `node_modules` and external registry dependencies require internet for `npm install` itself.
 - **Read-only web UI & local-only access:** `commitx web` listens strictly on `127.0.0.1` and does not accept commits or restores from the browser (use the CLI for write operations). Sessions are kept in memory, so restarting `commitx web` requires signing in again.
 - **Whole-file storage (no delta compression):** Modifying 1 byte of a large file stores the full new version under its new SHA-256 hash.
-- **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `commit`/`status`.
+- **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `commit`/`status` (measured at ~46 s for the first `commit` and ~2 s for a no-op `commit` on 10,000 small files).
+- **Force-closing demo mode leaves temp folders:** Closing the terminal window directly (instead of pressing `Ctrl+C`) during `commitx web --demo` skips cleanup and leaves `commitx-demo-*` directories in the OS temp folder.
 - **Empty directories, symbolic links, and POSIX mode bits:** CommitX tracks regular file contents (`path -> hash`); empty directories are not recorded, symbolic links are skipped during scan and rejected during restore to prevent path escape, and executable permission bits are not stored in manifests.
 - **Manual browser & TTY checks not simulated in `node --test`:** Visual rendering at 375px/768px in DevTools, reloading with Wi-Fi physically disabled, live interactive TTY `Ctrl+C` signals, and clicking the real browser Back button after logout are supported by the implementation (`@media` breakpoints, zero external URLs + `default-src 'self'` CSP, `SIGINT` handlers, `Cache-Control: no-store` + DOM clearing) and should be verified directly in your own browser and terminal.
 

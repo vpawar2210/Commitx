@@ -378,18 +378,51 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     assert.equal(loaded2.engine.history().length, 1);
   });
 
-  it('rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG', () => {
-    const projectDir = makeTempDir();
-    initProject(projectDir, { storageType: 'local', maxSizeMb: 10, register: false });
-    const cfgPath = path.join(projectDir, '.commitx', 'config.json');
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    cfg.maxSizeMb = -3;
-    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+  it('rejects non-numeric, null, zero, or negative maxSizeMb in config.json with INVALID_CONFIG', () => {
+    for (const badVal of [-3, 0, '50', null, true]) {
+      const projectDir = makeTempDir();
+      initProject(projectDir, { storageType: 'local', maxSizeMb: 10, register: false });
+      const cfgPath = path.join(projectDir, '.commitx', 'config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfg.maxSizeMb = badVal;
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
 
-    assert.throws(
-      () => loadProject(projectDir),
-      (err) => err instanceof CommitXError && err.code === 'INVALID_CONFIG'
-    );
+      assert.throws(
+        () => loadProject(projectDir),
+        (err) => err instanceof CommitXError && err.code === 'INVALID_CONFIG',
+        `Expected INVALID_CONFIG for maxSizeMb=${JSON.stringify(badVal)}`
+      );
+    }
+  });
+
+  it('cleans up stale .tmp-* files older than 10 minutes on commit/push while preserving fresh concurrent .tmp-* files', () => {
+    const projectDir = makeTempDir('commitx-tmp-clean-');
+    const backupDir = path.join(makeTempDir('commitx-tmp-bk-'), 'backup');
+    initProject(projectDir, {
+      storageType: 'local',
+      backupPath: backupDir,
+      maxSizeMb: 20,
+      register: false,
+    });
+
+    const storeObjSub = path.join(projectDir, '.commitx', 'objects', 'ab');
+    fs.mkdirSync(storeObjSub, { recursive: true });
+    const oldTmp = path.join(storeObjSub, 'cdef.tmp-1111-old');
+    const freshTmp = path.join(storeObjSub, 'cdef.tmp-2222-fresh');
+    fs.writeFileSync(oldTmp, 'stale partial');
+    fs.writeFileSync(freshTmp, 'concurrent writer');
+
+    // Backdate oldTmp by 15 minutes
+    const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000);
+    fs.utimesSync(oldTmp, fifteenMinAgo, fifteenMinAgo);
+
+    fs.writeFileSync(path.join(projectDir, 'hello.txt'), 'world');
+    const loaded = loadProject(projectDir);
+    const pushed = loaded.engine.push(loaded.workspace.scan());
+    assert.equal(pushed.pushed, true);
+
+    assert.equal(fs.existsSync(oldTmp), false, 'Old .tmp-* file (>10m) should be removed');
+    assert.equal(fs.existsSync(freshTmp), true, 'Fresh .tmp-* file must be preserved');
   });
 
   it('leaves zero objects, snapshots, or temp files when first commit exceeds maxSizeMb, and allows deduplicated re-commit within limit', () => {

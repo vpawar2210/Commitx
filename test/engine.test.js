@@ -409,6 +409,30 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(workspace.scan().get('a.txt').toString('utf8'), 'untouched');
   });
 
+  it('reports CORRUPTED_SNAPSHOT naming the missing parent id when a middle snapshot is deleted', () => {
+    const storage = new MemoryStorage();
+    const engine = new CommitXEngine(storage);
+    const workspace = new MemoryWorkspace({ 'a.txt': 'v1' });
+
+    const s1 = engine.commit(workspace.scan(), { message: 's1' }).snapshot;
+    workspace.apply(new Map([['a.txt', Buffer.from('v2')]]));
+    const s2 = engine.commit(workspace.scan(), { message: 's2' }).snapshot;
+    workspace.apply(new Map([['a.txt', Buffer.from('v3')]]));
+    const s3 = engine.commit(workspace.scan(), { message: 's3' }).snapshot;
+
+    // Delete middle snapshot s2 directly from storage
+    storage._snapshots.delete(s2.id);
+
+    assert.throws(
+      () => engine.restore(s3.id, workspace),
+      (err) =>
+        err instanceof CommitXError &&
+        err.code === 'CORRUPTED_SNAPSHOT' &&
+        err.message.includes(s2.id.slice(0, 7))
+    );
+    assert.equal(workspace.scan().get('a.txt').toString('utf8'), 'v3');
+  });
+
   it('stops commit and restore when local storage is missing (unmounted)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);

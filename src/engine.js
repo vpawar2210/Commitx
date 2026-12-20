@@ -126,7 +126,7 @@ export function diffFileMaps(baseFiles = {}, targetFiles = {}) {
  */
 export function resolveSnapshotOrder(snapshots) {
   if (!Array.isArray(snapshots) || snapshots.length === 0) {
-    return { ordered: [], tips: [], hasFork: false };
+    return { ordered: [], tips: [], missingParents: [], hasFork: false };
   }
 
   const byId = new Map();
@@ -151,6 +151,16 @@ export function resolveSnapshotOrder(snapshots) {
       'CORRUPTED_SNAPSHOT',
       'Snapshot history contains a cycle and cannot be ordered safely.'
     );
+  }
+
+  const missingParents = [];
+  for (const snap of snapshots) {
+    if (snap.parent !== null && snap.parent !== undefined && !byId.has(snap.parent)) {
+      missingParents.push({
+        childId: snap.id,
+        missingParentId: snap.parent,
+      });
+    }
   }
 
   const sortDesc = (a, b) => {
@@ -185,7 +195,8 @@ export function resolveSnapshotOrder(snapshots) {
   return {
     ordered,
     tips,
-    hasFork: tips.length > 1,
+    missingParents,
+    hasFork: missingParents.length === 0 && tips.length > 1,
   };
 }
 
@@ -437,8 +448,18 @@ export class CommitXEngine {
       throw err;
     }
 
-    const { ordered, tips, hasFork } = resolveSnapshotOrder(snapshots);
+    const { ordered, tips, missingParents, hasFork } = resolveSnapshotOrder(snapshots);
     const latestId = ordered[0]?.id ?? null;
+
+    if (missingParents.length > 0) {
+      const first = missingParents[0];
+      return {
+        state: 'corrupted',
+        reason: `Missing parent snapshot ${first.missingParentId.slice(0, 7)} referenced by ${first.childId.slice(0, 7)}.`,
+        missingParents,
+        latestSnapshotId: latestId,
+      };
+    }
 
     if (hasFork) {
       return {
@@ -470,6 +491,12 @@ export class CommitXEngine {
       throw new CommitXError(
         'STORAGE_MISSING',
         status.reason || 'Storage folder is missing or not mounted.'
+      );
+    }
+    if (status.state === 'corrupted') {
+      throw new CommitXError(
+        'CORRUPTED_SNAPSHOT',
+        status.reason || 'Snapshot history chain is broken.'
       );
     }
     if (status.state === 'changed-elsewhere') {
@@ -508,8 +535,18 @@ export class CommitXEngine {
       throw err;
     }
 
-    const { ordered, tips, hasFork } = resolveSnapshotOrder(snapshots);
+    const { ordered, tips, missingParents, hasFork } = resolveSnapshotOrder(snapshots);
     const latestId = ordered[0]?.id ?? null;
+
+    if (missingParents.length > 0) {
+      const first = missingParents[0];
+      return {
+        state: 'corrupted',
+        reason: `Backup folder is missing parent snapshot ${first.missingParentId.slice(0, 7)} referenced by ${first.childId.slice(0, 7)}.`,
+        missingParents,
+        actual: latestId,
+      };
+    }
 
     if (hasFork) {
       return {
@@ -555,6 +592,18 @@ export class CommitXEngine {
     const snapshots = this.storage.listSnapshots();
     const { ordered } = resolveSnapshotOrder(snapshots);
     return ordered.map((snap) => verifySnapshotManifest(snap, snap.id));
+  }
+
+  /**
+   * Returns any broken-chain (missing parent) warnings in local history.
+   */
+  getBrokenChainWarnings() {
+    const snapshots = this.storage.listSnapshots();
+    const { missingParents } = resolveSnapshotOrder(snapshots);
+    return missingParents.map(
+      (mp) =>
+        `History chain is broken: snapshot ${mp.childId.slice(0, 7)} references missing parent ${mp.missingParentId.slice(0, 7)}.`
+    );
   }
 
   /**
@@ -664,6 +713,9 @@ export class CommitXEngine {
    * the latest snapshot. Enforces `maxSizeMb` before writing anything.
    */
   commit(inputFiles, options = {}) {
+    if (typeof this.storage.cleanupStaleTempFiles === 'function') {
+      this.storage.cleanupStaleTempFiles();
+    }
     const latestId = this.assertReady();
     const { files, hashes: currentHashes } = this.normalizeInputFiles(inputFiles);
     const latestSnapshot = latestId ? this.resolveSnapshot(latestId) : null;
@@ -816,11 +868,24 @@ export class CommitXEngine {
       );
     }
 
+    if (typeof this.storage.cleanupStaleTempFiles === 'function') {
+      this.storage.cleanupStaleTempFiles();
+    }
+    if (typeof this.backupStorage.cleanupStaleTempFiles === 'function') {
+      this.backupStorage.cleanupStaleTempFiles();
+    }
+
     const backupState = this.getBackupState();
     if (backupState.state === 'missing') {
       throw new CommitXError(
         'STORAGE_MISSING',
         backupState.reason || 'Backup folder is missing or not mounted.'
+      );
+    }
+    if (backupState.state === 'corrupted') {
+      throw new CommitXError(
+        'CORRUPTED_SNAPSHOT',
+        backupState.reason || 'Backup snapshot history chain is broken.'
       );
     }
     if (backupState.state === 'changed-elsewhere') {

@@ -477,7 +477,9 @@ export async function executeCommand(cmd, args, ctx) {
         }
 
         const limitDesc =
-          result.config.maxSizeMb !== null ? `limit ${result.config.maxSizeMb} MB` : 'no size limit';
+          typeof result.config.maxSizeMb === 'number'
+            ? `limit ${result.config.maxSizeMb} MB`
+            : 'no size limit';
         const backupDesc = result.backupPath ? `, backup at ${result.backupPath}` : ', no backup set';
         out(ui.ok(`Initialized local store at ${result.storePath} (${limitDesc}${backupDesc})`));
         return 0;
@@ -596,6 +598,9 @@ export async function executeCommand(cmd, args, ctx) {
       case 'history': {
         out(ui.section(stepNumber, 'HISTORY'));
         const { engine } = loadProject(projectDir);
+        for (const warning of engine.getBrokenChainWarnings()) {
+          out(ui.warn(warning));
+        }
         const snapshots = engine.history();
         out(ui.historyTable(snapshots));
         return 0;

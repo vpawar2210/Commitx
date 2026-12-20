@@ -397,6 +397,44 @@ export class FolderStorage {
     atomicWriteFile(snapPath, json);
   }
 
+  /**
+   * Removes orphaned `*.tmp-*` files inside `objects/` and `snapshots/`
+   * strictly older than `maxAgeMs` (default: 10 minutes) so fresh temp files
+   * from concurrent writers are never touched.
+   */
+  cleanupStaleTempFiles(maxAgeMs = 10 * 60 * 1000) {
+    const cutoff = Date.now() - maxAgeMs;
+    const sweepDir = (dirPath) => {
+      if (!fs.existsSync(dirPath)) {
+        return;
+      }
+      let entries;
+      try {
+        entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const fullPath = path.join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          sweepDir(fullPath);
+        } else if (entry.isFile() && entry.name.includes('.tmp-')) {
+          try {
+            const stat = fs.statSync(fullPath);
+            if (stat.mtimeMs < cutoff) {
+              fs.rmSync(fullPath, { force: true });
+            }
+          } catch {
+            // ignore race if another process already renamed or removed the temp file
+          }
+        }
+      }
+    };
+
+    sweepDir(this.objectsDir);
+    sweepDir(this.snapshotsDir);
+  }
+
   listSnapshots() {
     this._assertAvailable();
     if (!this.requireSubdirs && !fs.existsSync(this.snapshotsDir)) {
@@ -540,7 +578,27 @@ export class DiskWorkspace {
     this._walkFiles(this.projectDir, '', collected);
     const files = new Map();
     for (const { relPath, fullPath } of collected) {
-      files.set(relPath, fs.readFileSync(fullPath));
+      try {
+        files.set(relPath, fs.readFileSync(fullPath));
+      } catch (err) {
+        if (
+          err &&
+          (err.code === 'EBUSY' ||
+            err.code === 'EACCES' ||
+            err.code === 'EPERM' ||
+            err.code === 'EAGAIN')
+        ) {
+          throw new CommitXError(
+            'FILE_LOCKED',
+            `Cannot read "${relPath}" because it is locked or in use by another process (${err.code}).`,
+            { filePath: relPath, causeCode: err.code }
+          );
+        }
+        throw new CommitXError(
+          'STORAGE_IO_ERROR',
+          `Failed to read "${relPath}": ${err.message}`
+        );
+      }
     }
     return files;
   }
@@ -679,13 +737,15 @@ export function readProjectConfig(projectDir) {
     );
   }
 
-  if (parsed.maxSizeMb !== undefined && parsed.maxSizeMb !== null) {
-    try {
-      validateMaxSizeMb(parsed.maxSizeMb);
-    } catch {
+  if (Object.hasOwn(parsed, 'maxSizeMb')) {
+    if (
+      typeof parsed.maxSizeMb !== 'number' ||
+      !Number.isFinite(parsed.maxSizeMb) ||
+      parsed.maxSizeMb <= 0
+    ) {
       throw new CommitXError(
         'INVALID_CONFIG',
-        `Configuration file ${CONFIG_DIR}/${CONFIG_FILE} has an invalid maxSizeMb value.`
+        `Configuration file ${CONFIG_DIR}/${CONFIG_FILE} has an invalid maxSizeMb value (must be a finite number > 0).`
       );
     }
   }
@@ -821,7 +881,7 @@ export function initProject(projectDir, options = {}) {
     storageType: 'local',
     storePath: configStorePath,
     backupPath: resolvedBackup,
-    maxSizeMb,
+    ...(maxSizeMb !== null ? { maxSizeMb } : {}),
     lastSeenSnapshotId: null,
     lastSyncedSnapshotId: null,
     ignores: [...DEFAULT_IGNORES],

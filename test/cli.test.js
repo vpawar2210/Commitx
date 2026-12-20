@@ -610,4 +610,67 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
       assert.equal(fs.existsSync(tempMatch[1].trim()), false);
     }
   });
+
+  it('prints a broken-chain warning in history and CORRUPTED_SNAPSHOT on restore when a middle snapshot is deleted', () => {
+    const dir = makeTempDir('commitx-broken-chain-');
+    assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
+
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'v1');
+    runCli(['commit', '-m', 'c1'], { cwd: dir });
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'v2');
+    const c2Out = runCli(['commit', '-m', 'c2'], { cwd: dir }).stdout;
+    const id2 = c2Out.match(/snapshot\s+([0-9a-f]{7})/)[1];
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'v3');
+    const c3Out = runCli(['commit', '-m', 'c3'], { cwd: dir }).stdout;
+    const id3 = c3Out.match(/snapshot\s+([0-9a-f]{7})/)[1];
+
+    // Delete middle snapshot s2
+    const snapsDir = path.join(dir, '.commitx', 'snapshots');
+    const s2File = fs.readdirSync(snapsDir).find((f) => f.startsWith(id2));
+    fs.rmSync(path.join(snapsDir, s2File));
+
+    const histRes = runCli(['history'], { cwd: dir });
+    assert.equal(histRes.status, 0);
+    assert.match(histRes.stdout, /broken|missing parent/i);
+    assert.match(histRes.stdout, new RegExp(id2));
+
+    const restoreRes = runCli(['restore', id3], { cwd: dir });
+    assert.equal(restoreRes.status, 1);
+    assert.match(restoreRes.stderr, /CORRUPTED_SNAPSHOT/);
+    assert.match(restoreRes.stderr, new RegExp(id2));
+    assertNoStackTrace(restoreRes.stderr);
+  });
+
+  it('reports FILE_LOCKED with the filename and leaves no partial snapshot when a file is locked during commit', () => {
+    const dir = makeTempDir('commitx-locked-');
+    assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
+    const lockedPath = path.join(dir, 'locked.txt');
+    fs.writeFileSync(lockedPath, 'secret');
+
+    // Hold an exclusive Windows file lock in a child PowerShell process while running commit
+    const psScript = `
+      $f = [IO.File]::Open('${lockedPath.replace(/'/g, "''")}', 'Open', 'ReadWrite', 'None');
+      try {
+        $out = & '${process.execPath.replace(/'/g, "''")}' '${CLI_PATH.replace(/'/g, "''")}' commit 2>&1;
+        $code = $LASTEXITCODE;
+        Write-Output ("EXIT=" + $code);
+        $out | ForEach-Object { Write-Output $_ };
+      } finally {
+        $f.Close();
+      }
+    `;
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psScript], {
+      cwd: dir,
+      env: { ...process.env, COMMITX_HOME: makeTempDir('commitx-home-') },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+
+    const combined = `${res.stdout}\n${res.stderr}`;
+    assert.match(combined, /EXIT=1/);
+    assert.match(combined, /FILE_LOCKED/);
+    assert.match(combined, /locked\.txt/);
+    assertNoStackTrace(combined);
+    assert.equal(fs.readdirSync(path.join(dir, '.commitx', 'snapshots')).length, 0);
+  });
 });

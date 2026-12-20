@@ -601,8 +601,26 @@ export function createWebServer(options = {}) {
     return session;
   }
 
+  function isAllowedLocalHostHeader(hostHeader, boundPort) {
+    if (typeof hostHeader !== 'string' || !boundPort) return false;
+    const normalized = hostHeader.trim().toLowerCase();
+    return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : null;
+      if (!isAllowedLocalHostHeader(req.headers.host, boundPort)) {
+        res.writeHead(421, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end('421 Misdirected Request: invalid Host header.\n');
+        return;
+      }
+
       const method = (req.method || 'GET').toUpperCase();
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = urlObj.pathname;
