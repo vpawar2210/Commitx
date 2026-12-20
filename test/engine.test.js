@@ -23,24 +23,24 @@ describe('CommitXEngine (memory adapter)', () => {
     });
   });
 
-  it('returns a defined message without crashing when pushing an empty folder', () => {
+  it('returns a defined message without crashing when committing an empty folder', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const result = engine.push({});
+    const result = engine.commit({});
     assert.equal(result.created, false);
     assert.equal(result.emptyFolder, true);
     assert.match(result.reason, /empty|no files/i);
     assert.deepEqual(engine.history(), []);
   });
 
-  it('pushes files, generates an auto message, and verifies every object', () => {
+  it('commits files to local store, generates an auto message, and verifies every object', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage, {
       now: () => '2026-12-19T18:00:00.000Z',
     });
 
-    const res1 = engine.push({
+    const res1 = engine.commit({
       'app.js': 'console.log("v1");\n',
       'old.txt': 'remove me',
     });
@@ -54,7 +54,7 @@ describe('CommitXEngine (memory adapter)', () => {
       '[auto] 2 files: app.js (added), old.txt (added)'
     );
 
-    const res2 = engine.push({
+    const res2 = engine.commit({
       'app.js': 'console.log("v2");\n',
       'style.css': 'body { color: cyan; }\n',
     });
@@ -71,7 +71,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const res = engine.push({ 'README.md': '# Hello' }, { message: 'Initial docs' });
+    const res = engine.commit({ 'README.md': '# Hello' }, { message: 'Initial docs' });
     assert.equal(res.created, true);
     assert.equal(res.snapshot.message, 'Initial docs');
   });
@@ -80,20 +80,20 @@ describe('CommitXEngine (memory adapter)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const first = engine.push({ 'a.txt': 'hello' });
+    const first = engine.commit({ 'a.txt': 'hello' });
     assert.equal(first.created, true);
 
-    const second = engine.push({ 'a.txt': 'hello' });
+    const second = engine.commit({ 'a.txt': 'hello' });
     assert.equal(second.created, false);
-    assert.match(second.reason, /nothing to push/i);
+    assert.match(second.reason, /nothing to commit/i);
     assert.equal(engine.history().length, 1);
   });
 
-  it('deduplicates identical content across files and pushes', () => {
+  it('deduplicates identical content across files and commits', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const res1 = engine.push({
+    const res1 = engine.commit({
       'a.txt': 'identical content',
       'b.txt': 'identical content',
     });
@@ -103,7 +103,7 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(storage.objectCount, 1);
 
     // Same content saved again -> no new snapshot, still 1 object
-    const res2 = engine.push({
+    const res2 = engine.commit({
       'a.txt': 'identical content',
       'b.txt': 'identical content',
     });
@@ -112,7 +112,7 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(storage.objectCount, 1);
 
     // Adding a third file with the same content creates a snapshot but reuses the object
-    const res3 = engine.push({
+    const res3 = engine.commit({
       'a.txt': 'identical content',
       'b.txt': 'identical content',
       'c.txt': 'identical content',
@@ -128,12 +128,12 @@ describe('CommitXEngine (memory adapter)', () => {
     const engine = new CommitXEngine(storage);
     const workspace = new MemoryWorkspace({ 'empty.txt': Buffer.alloc(0) });
 
-    const pushed = engine.push(workspace.scan());
-    assert.equal(pushed.created, true);
-    assert.equal(pushed.snapshot.files['empty.txt'], sha256(Buffer.alloc(0)));
+    const saved = engine.commit(workspace.scan());
+    assert.equal(saved.created, true);
+    assert.equal(saved.snapshot.files['empty.txt'], sha256(Buffer.alloc(0)));
 
     workspace.apply(new Map([['empty.txt', Buffer.from('mutated')]]));
-    engine.restore(pushed.snapshot.id, workspace);
+    engine.restore(saved.snapshot.id, workspace);
 
     const restored = workspace.scan();
     assert.equal(restored.has('empty.txt'), true);
@@ -147,11 +147,11 @@ describe('CommitXEngine (memory adapter)', () => {
     const content = Buffer.from('Hello 🌍 — こんにちは — résumé — 👨‍👩‍👧‍👦', 'utf8');
     const workspace = new MemoryWorkspace({ [fileName]: content });
 
-    const pushed = engine.push(workspace.scan());
-    assert.equal(pushed.created, true);
+    const saved = engine.commit(workspace.scan());
+    assert.equal(saved.created, true);
 
     workspace.apply(new Map());
-    engine.restore(pushed.snapshot.id, workspace);
+    engine.restore(saved.snapshot.id, workspace);
 
     const restored = workspace.scan();
     assert.equal(restored.has(fileName), true);
@@ -164,9 +164,9 @@ describe('CommitXEngine (memory adapter)', () => {
     const allBytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
     const workspace = new MemoryWorkspace({ 'data.bin': allBytes });
 
-    const pushed = engine.push(workspace.scan());
+    const saved = engine.commit(workspace.scan());
     workspace.apply(new Map());
-    engine.restore(pushed.snapshot.id, workspace);
+    engine.restore(saved.snapshot.id, workspace);
 
     assert.deepEqual(workspace.scan().get('data.bin'), allBytes);
   });
@@ -177,11 +177,11 @@ describe('CommitXEngine (memory adapter)', () => {
     const fiveMb = crypto.randomBytes(5 * 1024 * 1024);
     const workspace = new MemoryWorkspace({ 'large.bin': fiveMb });
 
-    const pushed = engine.push(workspace.scan());
-    assert.equal(pushed.created, true);
+    const saved = engine.commit(workspace.scan());
+    assert.equal(saved.created, true);
 
     workspace.apply(new Map());
-    engine.restore(pushed.snapshot.id, workspace);
+    engine.restore(saved.snapshot.id, workspace);
 
     const restored = workspace.scan().get('large.bin');
     assert.equal(restored.length, fiveMb.length);
@@ -211,7 +211,7 @@ describe('CommitXEngine (memory adapter)', () => {
 
     for (const badPath of hostilePaths) {
       assert.throws(
-        () => engine.push({ [badPath]: 'nope' }),
+        () => engine.commit({ [badPath]: 'nope' }),
         (err) => err instanceof CommitXError && err.code === 'INVALID_PATH',
         `Expected INVALID_PATH for "${badPath}"`
       );
@@ -225,7 +225,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const res = engine.push({
+    const res = engine.commit({
       'src/index.js': 'export const ok = true;',
       'node_modules/pkg/index.js': 'ignored',
       '.commitx/config.json': 'ignored',
@@ -242,9 +242,9 @@ describe('CommitXEngine (memory adapter)', () => {
     const fixedTime = () => '2026-12-19T18:00:00.000Z';
     const engine = new CommitXEngine(storage, { now: fixedTime });
 
-    const s1 = engine.push({ 'a.txt': '1' }, { message: 'first' }).snapshot;
-    const s2 = engine.push({ 'a.txt': '2' }, { message: 'second' }).snapshot;
-    const s3 = engine.push({ 'a.txt': '3' }, { message: 'third' }).snapshot;
+    const s1 = engine.commit({ 'a.txt': '1' }, { message: 'first' }).snapshot;
+    const s2 = engine.commit({ 'a.txt': '2' }, { message: 'second' }).snapshot;
+    const s3 = engine.commit({ 'a.txt': '3' }, { message: 'third' }).snapshot;
 
     const list = engine.history();
     assert.deepEqual(
@@ -257,7 +257,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const s1 = engine.push({ 'a.txt': 'same', 'b.txt': 'data' }).snapshot;
+    const s1 = engine.commit({ 'a.txt': 'same', 'b.txt': 'data' }).snapshot;
     const res = engine.diffSnapshots(s1.id, s1.id);
 
     assert.equal(res.isEmpty, true);
@@ -268,7 +268,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
 
-    const s1 = engine.push({
+    const s1 = engine.commit({
       'keep.txt': 'unchanged',
       'modify.txt': 'before',
       'remove.txt': 'gone soon',
@@ -304,7 +304,7 @@ describe('CommitXEngine (memory adapter)', () => {
       'notes.txt': 'keep me',
     });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
 
     workspace.apply(
       new Map([
@@ -313,7 +313,7 @@ describe('CommitXEngine (memory adapter)', () => {
         ['extra.txt', Buffer.from('should be removed on restore')],
       ])
     );
-    engine.push(workspace.scan());
+    engine.commit(workspace.scan());
 
     engine.restore(s1.id, workspace);
     const restored = workspace.scan();
@@ -328,7 +328,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const engine = new CommitXEngine(storage);
     const workspace = new MemoryWorkspace({ 'live.txt': 'do not touch' });
 
-    engine.push(workspace.scan());
+    engine.commit(workspace.scan());
     workspace.apply(new Map([['live.txt', Buffer.from('current work')]]));
 
     for (const badId of ['', 'abc', '../evil', 'zzzzzzzz', 'a'.repeat(65)]) {
@@ -354,9 +354,8 @@ describe('CommitXEngine (memory adapter)', () => {
       'victim.txt': 'original content',
     });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
 
-    // Modify working copy to verify nothing gets overwritten when restore fails
     workspace.apply(
       new Map([
         ['good.txt', Buffer.from('working good')],
@@ -364,7 +363,6 @@ describe('CommitXEngine (memory adapter)', () => {
       ])
     );
 
-    // Corrupt the second object in storage
     const victimHash = s1.files['victim.txt'];
     storage.corruptObject(victimHash, Buffer.from('TAMPERED BYTES'));
 
@@ -373,7 +371,6 @@ describe('CommitXEngine (memory adapter)', () => {
       (err) => err instanceof CommitXError && err.code === 'CORRUPTED_OBJECT'
     );
 
-    // Pass 1 caught corruption before Pass 2 ran: even good.txt was NOT overwritten!
     const after = workspace.scan();
     assert.equal(after.get('good.txt').toString('utf8'), 'working good');
     assert.equal(after.get('victim.txt').toString('utf8'), 'working victim');
@@ -384,10 +381,9 @@ describe('CommitXEngine (memory adapter)', () => {
     const engine = new CommitXEngine(storage);
     const workspace = new MemoryWorkspace({ 'file.txt': 'original' });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
     workspace.apply(new Map([['file.txt', Buffer.from('working')]]));
 
-    // Tamper with snapshot message in storage without changing id
     storage.corruptSnapshot(s1.id, { ...s1, message: 'tampered message' });
 
     assert.throws(
@@ -402,7 +398,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const engine = new CommitXEngine(storage);
     const workspace = new MemoryWorkspace({ 'a.txt': 'alpha' });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
     storage.deleteObject(s1.files['a.txt']);
     workspace.apply(new Map([['a.txt', Buffer.from('untouched')]]));
 
@@ -413,18 +409,18 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(workspace.scan().get('a.txt').toString('utf8'), 'untouched');
   });
 
-  it('stops push and restore when storage is missing (unmounted)', () => {
+  it('stops commit and restore when local storage is missing (unmounted)', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage);
     const workspace = new MemoryWorkspace({ 'a.txt': 'one' });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
     storage.setAvailable(false);
 
     assert.equal(engine.getStorageState().state, 'missing');
 
     assert.throws(
-      () => engine.push({ 'a.txt': 'two' }),
+      () => engine.commit({ 'a.txt': 'two' }),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_MISSING'
     );
     assert.throws(
@@ -433,28 +429,26 @@ describe('CommitXEngine (memory adapter)', () => {
     );
   });
 
-  it('stops push and restore when storage changed elsewhere (another machine pushed)', () => {
+  it('stops commit and restore when local storage changed elsewhere', () => {
     const sharedStorage = new MemoryStorage();
     const machineA = new CommitXEngine(sharedStorage);
     const wsA = new MemoryWorkspace({ 'app.js': 'v1' });
 
-    const s1 = machineA.push(wsA.scan()).snapshot;
+    const s1 = machineA.commit(wsA.scan()).snapshot;
 
-    // Machine B syncs from the same store at s1 and pushes s2
     const machineB = new CommitXEngine(sharedStorage, {
       lastSeenSnapshotId: s1.id,
     });
-    const s2 = machineB.push({ 'app.js': 'v2 from B' }).snapshot;
+    const s2 = machineB.commit({ 'app.js': 'v2 from B' }).snapshot;
     assert.notEqual(s2.id, s1.id);
 
-    // Machine A still thinks latest is s1 -> changed-elsewhere!
     const stateA = machineA.getStorageState();
     assert.equal(stateA.state, 'changed-elsewhere');
     assert.equal(stateA.expected, s1.id);
     assert.equal(stateA.actual, s2.id);
 
     assert.throws(
-      () => machineA.push({ 'app.js': 'v2 from A' }),
+      () => machineA.commit({ 'app.js': 'v2 from A' }),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_CHANGED_ELSEWHERE'
     );
     assert.throws(
@@ -466,9 +460,8 @@ describe('CommitXEngine (memory adapter)', () => {
   it('detects concurrent forked tips in storage as changed-elsewhere', () => {
     const sharedStorage = new MemoryStorage();
     const base = new CommitXEngine(sharedStorage);
-    const s1 = base.push({ 'a.txt': 'base' }).snapshot;
+    const s1 = base.commit({ 'a.txt': 'base' }).snapshot;
 
-    // Simulate two machines writing divergent children of s1 concurrently
     const childA = {
       version: 1,
       parent: s1.id,
@@ -494,7 +487,7 @@ describe('CommitXEngine (memory adapter)', () => {
     const reader = new CommitXEngine(sharedStorage, { lastSeenSnapshotId: idB });
     assert.equal(reader.getStorageState().state, 'changed-elsewhere');
     assert.throws(
-      () => reader.push({ 'a.txt': 'C' }),
+      () => reader.commit({ 'a.txt': 'C' }),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_CHANGED_ELSEWHERE'
     );
   });
@@ -544,7 +537,7 @@ describe('CommitXEngine (memory adapter)', () => {
       constructor: 'content-2',
     });
 
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
     workspace.apply(new Map());
     engine.restore(s1.id, workspace);
 
@@ -552,29 +545,26 @@ describe('CommitXEngine (memory adapter)', () => {
     assert.equal(workspace.scan().get('constructor').toString('utf8'), 'content-2');
   });
 
-  it('enforces maxSizeMb on push, refuses before writing when over limit, and respects deduplication', () => {
+  it('enforces maxSizeMb on commit, refuses before writing when over limit, and respects deduplication', () => {
     const storage = new MemoryStorage();
     const engine = new CommitXEngine(storage, { maxSizeMb: 1 });
 
-    // Single payload > 1 MB is refused with ZERO objects/snapshots written
     const overLimit = Buffer.alloc(1.2 * 1024 * 1024, 0x61);
     assert.throws(
-      () => engine.push({ 'huge.bin': overLimit }),
+      () => engine.commit({ 'huge.bin': overLimit }),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
     );
     assert.equal(storage.objectCount, 0);
     assert.equal(engine.history().length, 0);
 
-    // Two files sharing identical 600 KB bytes count only once (~0.6 MB < 1 MB) -> succeeds!
     const chunkA = crypto.randomBytes(600 * 1024);
-    const res1 = engine.push({ 'a.bin': chunkA, 'a-copy.bin': chunkA });
+    const res1 = engine.commit({ 'a.bin': chunkA, 'a-copy.bin': chunkA });
     assert.equal(res1.created, true);
     assert.equal(storage.objectCount, 1);
 
-    // Adding another unique 600 KB brings total to ~1.2 MB > 1 MB -> refused cleanly!
     const chunkB = crypto.randomBytes(600 * 1024);
     assert.throws(
-      () => engine.push({ 'a.bin': chunkA, 'a-copy.bin': chunkA, 'b.bin': chunkB }),
+      () => engine.commit({ 'a.bin': chunkA, 'a-copy.bin': chunkA, 'b.bin': chunkB }),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
     );
     assert.equal(storage.objectCount, 1);
@@ -589,5 +579,155 @@ describe('CommitXEngine (memory adapter)', () => {
         (err) => err instanceof CommitXError && err.code === 'INVALID_INPUT'
       );
     }
+  });
+});
+
+describe('CommitXEngine backup sync (push)', () => {
+  it('refuses push with NO_BACKUP_CONFIGURED when no backup storage is set', () => {
+    const local = new MemoryStorage();
+    const engine = new CommitXEngine(local);
+
+    assert.throws(
+      () => engine.push({ 'a.txt': 'hello' }),
+      (err) => err instanceof CommitXError && err.code === 'NO_BACKUP_CONFIGURED'
+    );
+    assert.equal(engine.history().length, 0);
+  });
+
+  it('auto-commits working changes and copies only missing verified objects and snapshots to backup', () => {
+    const local = new MemoryStorage();
+    const backup = new MemoryStorage();
+    let syncedId = null;
+
+    const engine = new CommitXEngine(local, {
+      backupStorage: backup,
+      lastSyncedSnapshotId: null,
+      onSyncStateChange: (id) => {
+        syncedId = id;
+      },
+    });
+
+    // Push #1: auto-commits and copies objects + snapshot to backup
+    const p1 = engine.push({ 'a.txt': 'alpha', 'b.txt': 'beta' });
+    assert.equal(p1.pushed, true);
+    assert.equal(p1.autoCommitted, true);
+    assert.equal(p1.copiedObjects, 2);
+    assert.equal(p1.verifiedObjects, 2);
+    assert.equal(p1.copiedSnapshots, 1);
+    assert.equal(syncedId, p1.snapshot.id);
+    assert.equal(backup.objectCount, 2);
+    assert.equal(backup.listSnapshots().length, 1);
+
+    // Push #2 with no changes -> nothing to push, no duplicates
+    const pNoop = engine.push({ 'a.txt': 'alpha', 'b.txt': 'beta' });
+    assert.equal(pNoop.pushed, false);
+    assert.match(pNoop.reason, /nothing to push/i);
+    assert.equal(backup.listSnapshots().length, 1);
+
+    // Commit locally first, then modify & push -> copies BOTH missing snapshots and only new objects
+    const c2 = engine.commit({ 'a.txt': 'alpha-2', 'b.txt': 'beta' }, { message: 'local c2' });
+    assert.equal(c2.created, true);
+    assert.equal(backup.listSnapshots().length, 1);
+
+    const p3 = engine.push(
+      { 'a.txt': 'alpha-2', 'b.txt': 'beta', 'c.txt': 'gamma' },
+      { message: 'auto c3' }
+    );
+    assert.equal(p3.pushed, true);
+    assert.equal(p3.autoCommitted, true);
+    assert.equal(p3.copiedSnapshots, 2); // c2 + c3
+    assert.equal(p3.copiedObjects, 2); // only alpha-2 and gamma; beta already in backup
+    assert.equal(backup.objectCount, 4);
+    assert.equal(backup.listSnapshots().length, 3);
+    assert.equal(syncedId, p3.snapshot.id);
+  });
+
+  it('refuses push when the backup folder is missing (unmounted)', () => {
+    const local = new MemoryStorage();
+    const backup = new MemoryStorage();
+    const engine = new CommitXEngine(local, { backupStorage: backup });
+
+    engine.push({ 'a.txt': 'v1' });
+    backup.setAvailable(false);
+
+    assert.equal(engine.getBackupState().state, 'missing');
+    assert.throws(
+      () => engine.push({ 'a.txt': 'v2' }),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_MISSING'
+    );
+  });
+
+  it('refuses push when an existing object in the backup is corrupted and writes no new snapshot to backup', () => {
+    const local = new MemoryStorage();
+    const backup = new MemoryStorage();
+    const engine = new CommitXEngine(local, { backupStorage: backup });
+
+    const p1 = engine.push({ 'keep.txt': 'intact-v1', 'edit.txt': 'v1' });
+    const keepHash = p1.snapshot.files['keep.txt'];
+
+    // Corrupt keep.txt's object inside the backup store
+    backup.corruptObject(keepHash, Buffer.from('CORRUPTED IN BACKUP'));
+
+    assert.throws(
+      () => engine.push({ 'keep.txt': 'intact-v1', 'edit.txt': 'v2' }),
+      (err) => err instanceof CommitXError && err.code === 'CORRUPTED_OBJECT'
+    );
+
+    // Backup still only has snapshot 1 (refused before writing snapshot 2)
+    assert.equal(backup.listSnapshots().length, 1);
+  });
+
+  it('refuses push when projected size exceeds maxSizeMb without writing to local or backup', () => {
+    const local = new MemoryStorage();
+    const backup = new MemoryStorage();
+    const engine = new CommitXEngine(local, {
+      backupStorage: backup,
+      maxSizeMb: 0.5,
+    });
+
+    const tooBig = crypto.randomBytes(600 * 1024);
+    assert.throws(
+      () => engine.push({ 'huge.bin': tooBig }),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
+    );
+    assert.equal(local.objectCount, 0);
+    assert.equal(backup.objectCount, 0);
+    assert.equal(backup.listSnapshots().length, 0);
+  });
+
+  it('refuses push when the backup is already ahead (changed elsewhere)', () => {
+    const localA = new MemoryStorage();
+    const localB = new MemoryStorage();
+    const sharedBackup = new MemoryStorage();
+
+    const engineA = new CommitXEngine(localA, { backupStorage: sharedBackup });
+    const p1 = engineA.push({ 'app.js': 'v1' });
+
+    // Machine B starts synced at p1 and pushes v2 ahead of Machine A
+    const engineB = new CommitXEngine(localB, {
+      backupStorage: sharedBackup,
+      lastSyncedSnapshotId: p1.snapshot.id,
+    });
+    engineB.commit({ 'app.js': 'v1' }); // local baseline on B
+    // Directly write B's newer commit into sharedBackup simulating B ahead
+    const bPayload = {
+      version: 1,
+      parent: p1.snapshot.id,
+      timestamp: '2026-12-20T12:00:00.000Z',
+      message: 'B ahead',
+      files: { 'app.js': sha256(Buffer.from('v2 from B')) },
+    };
+    const bId = computeSnapshotId(bPayload);
+    sharedBackup.put(bPayload.files['app.js'], Buffer.from('v2 from B'));
+    sharedBackup.writeSnapshot(bId, { id: bId, ...bPayload });
+
+    // Machine A tries to push -> backup is already ahead -> refused!
+    assert.equal(engineA.getBackupState().state, 'changed-elsewhere');
+    assert.throws(
+      () => engineA.push({ 'app.js': 'v2 from A' }),
+      (err) => err instanceof CommitXError && err.code === 'STORAGE_CHANGED_ELSEWHERE'
+    );
+    // Backup still has only p1 + bId (A did not overwrite or append)
+    assert.equal(sharedBackup.listSnapshots().length, 2);
   });
 });

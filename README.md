@@ -2,7 +2,7 @@
 
 > **Code Olympics Winter Championship 2026 — Precision Lane**
 
-CommitX is a zero-dependency version-control vault for the terminal written in plain Node.js. It saves verified project snapshots offline using SHA-256 content-addressed storage, enforces an optional storage size limit in MB, re-checks every stored file's hash before restoring, backs up locally or into any folder synced by Google Drive for Desktop (with no accounts, OAuth, or tokens), runs projects automatically by explicit rules, and includes a read-only offline GitHub-style web UI bound strictly to `127.0.0.1`.
+CommitX is a zero-dependency version-control vault for the terminal written in plain Node.js. It saves verified snapshots locally with `commit`, backs them up to an optional local or Google Drive-synced folder with `push` (auto-committing changes and verifying every SHA-256 hash), enforces a configurable storage size limit in MB, re-checks every stored file's hash before restoring, runs projects automatically with `run`, and includes a read-only offline GitHub-style web UI bound strictly to `127.0.0.1`.
 
 No AI model is used anywhere inside CommitX: every automatic decision is a deterministic rule backed by automated tests.
 
@@ -18,11 +18,27 @@ cd Commitx
 npm link
 ```
 
-> **Setup note:** `npm link` cannot display interactive questions during installation, so CommitX asks your storage questions (local or Drive-synced folder + maximum store size in MB) on the first run of `init`, and asks you to create a local web username & password on the first visit to `commitx web`.
+`npm link` installs four global commands:
+- `commitx` — main command and interactive `commitx>` prompt
+- `commit` — bare shortcut for `commitx commit`
+- `push` — bare shortcut for `commitx push`
+- `run` — bare shortcut for `commitx run`
+
+> **Setup note:** `npm link` cannot display interactive questions during installation, so CommitX asks your storage questions (local store folder, optional backup folder, and maximum size in MB) on the first run of `commitx init`, and asks you to create a local web username & password on the first visit to `commitx web`.
+
+### Everyday Workflow (Bare Global Commands)
+
+```bash
+commitx init                    # asks local store folder, optional backup folder, and max MB
+commit                          # saves a verified snapshot locally (auto message by rules)
+commit -m "Custom message"      # saves a verified snapshot locally with your message
+push                            # auto-commits changes if any, then copies & verifies backup
+run                             # auto-detects project type and starts it immediately
+```
 
 ### Interactive Prompt Mode
 
-Open a terminal inside any project folder and run:
+Open a terminal inside any project folder and run `commitx` with no arguments:
 
 ```bash
 commitx
@@ -32,7 +48,9 @@ At the `commitx>` prompt, type plain commands:
 
 ```text
 commitx> init
+commitx> commit
 commitx> push
+commitx> backup "G:\My Drive\CommitX\my-project"
 commitx> status
 commitx> history
 commitx> diff 9f2c41a
@@ -44,14 +62,13 @@ commitx> exit
 
 ### Direct One-Shot Mode
 
-Every command can also be invoked directly from the shell:
-
 ```bash
 commitx init
-commitx init --local --max-size 100
-commitx init --drive "G:\My Drive\CommitX\my-project" --max-size 250
+commitx init --local --backup "G:\My Drive\CommitX\my-project" --max-size 100
+commitx backup "G:\My Drive\CommitX\my-project"
+commitx commit
+commitx commit -m "Custom snapshot message"
 commitx push
-commitx push -m "Custom snapshot message"
 commitx status
 commitx history
 commitx diff <id>
@@ -77,7 +94,7 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
 
 ## Running the Test Suite
 
-One command runs all **91 tests** across 10 suites using Node's built-in test runner:
+One command runs all **101 tests** across 11 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -89,16 +106,18 @@ npm test
 
 ## Commands
 
-| Command | What it does | Refuses or warns when |
-| --- | --- | --- |
-| `init` | Asks for storage type (`local` or `drive`), folder path, and maximum size in MB; creates store and `.commitx/config.json` | Store already exists (existing snapshots are never wiped), or size limit is empty/zero/negative/non-numeric |
-| `push [msg]` | Finds changed files, checks size limit, writes a rule-based (or custom) message, saves and verifies a snapshot | Not initialized, store missing/changed elsewhere, projected store exceeds max MB limit, nothing changed, or empty folder |
-| `status` | Shows storage state and lists added, modified, and removed files since the latest snapshot | Not initialized or store missing |
-| `history` | Lists snapshots newest first (ordered by parent chain) with short ID, timestamp, file count, and message | Not initialized, store missing, or history is empty |
-| `diff <id> [id2]` | Shows added, modified, and removed files between a snapshot and the working folder (or two snapshots) | Snapshot ID is unknown, ambiguous, malformed, or manifest is corrupted |
-| `restore <id>` | Two-pass restore: verifies manifest hash, paths, and every object's SHA-256 before writing anything | Any stored file fails SHA-256 verification, manifest is tampered, ID is unknown/malformed, or store is missing/changed elsewhere |
-| `run` | Auto-detects Node, static HTML, Python, Go, Rust, or Makefile projects, prints the chosen command, and runs immediately | No known project type matches (lists every stack it checked) |
-| `web [port]` | Starts the offline read-only GitHub-style web vault on `127.0.0.1` and opens the browser (`--no-open` skips auto-open) | Invalid port number |
+| Command | Bare alias | What it does | Refuses or warns when |
+| --- | --- | --- | --- |
+| `commitx init` | — | Asks for local store folder, optional backup folder (e.g. Drive-synced folder), and maximum size in MB; creates store and `.commitx/config.json` | Store already exists (existing snapshots are never wiped), backup path cannot be created, or size limit is empty/zero/negative/non-numeric |
+| `commitx commit [msg]` | `commit [msg]` | Finds changed files, checks size limit, writes a rule-based (or custom) message, saves and verifies a snapshot in the local store | Not initialized, local store missing/changed elsewhere, projected store exceeds max MB limit, nothing changed, or empty folder |
+| `commitx push [msg]` | `push [msg]` | Verifies backup integrity, auto-commits working changes if any, copies missing objects and snapshots to the configured backup folder verifying each SHA-256 hash | Not initialized, no backup folder set (tells how to set one), backup folder missing, backup already ahead / changed elsewhere, corrupted object in backup, or projected size exceeds max MB limit |
+| `commitx backup <folder>` | — | Sets or updates the backup folder path on an initialized project without wiping existing snapshots | Not initialized, missing path, backup path matches local store, or path cannot be created |
+| `commitx status` | — | Shows local store state, backup state, unpushed commit count, and added/modified/removed files since the latest snapshot | Not initialized or local store missing |
+| `commitx history` | — | Lists local snapshots newest first (ordered by parent chain) with short ID, timestamp, file count, and message | Not initialized, local store missing, or history is empty |
+| `commitx diff <id> [id2]` | — | Shows added, modified, and removed files between a snapshot and the working folder (or two snapshots) | Snapshot ID is unknown, ambiguous, malformed, or manifest is corrupted |
+| `commitx restore <id>` | — | Two-pass restore from the local store: verifies manifest hash, paths, and every object's SHA-256 before writing anything | Any stored file fails SHA-256 verification, manifest is tampered, ID is unknown/malformed, or local store is missing/changed elsewhere |
+| `commitx run` | `run` | Auto-detects Node, static HTML, Python, Go, Rust, or Makefile projects, prints the chosen command, and runs immediately | No known project type matches (lists every stack it checked) |
+| `commitx web [port]` | — | Starts the offline read-only GitHub-style web vault on `127.0.0.1` and opens the browser (`--no-open` skips auto-open) | Invalid port number |
 
 ---
 
@@ -106,15 +125,18 @@ npm test
 
 ```text
 commitx/
-  cli.js            Interactive prompt loop, one-shot router, safe command runner
-  src/engine.js     Snapshots, diff, size-limit checks, two-pass restore, SHA-256 (ZERO node:fs)
-  src/storage.js    MemoryStorage, FolderStorage (local & Drive), DiskWorkspace, atomic writes, repo registry
+  cli.js            Main CLI entry point, interactive prompt loop, command routing
+  bin/commit.js     Bare `commit` global command entry point -> cli.js
+  bin/push.js       Bare `push` global command entry point -> cli.js
+  bin/run.js        Bare `run` global command entry point -> cli.js
+  src/engine.js     Snapshots (commit), backup sync (push), diff, size-limit checks, two-pass restore, SHA-256 (ZERO node:fs)
+  src/storage.js    MemoryStorage, FolderStorage (local & backup), DiskWorkspace, atomic writes, repo registry
   src/rules.js      Path safety, ignore list, auto commit message, 6-stack project detection
   src/auth.js       Local web login (crypto.scryptSync, timingSafeEqual, 429 lockout, HttpOnly SameSite=Strict sessions)
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test (91 tests across 10 suites)
+  test/             Automated test suites for node --test (101 tests across 11 suites)
 ```
 
 ---
@@ -123,23 +145,23 @@ commitx/
 
 | Rule | Trigger | Deterministic Action |
 | --- | --- | --- |
-| **Auto message** | `push` finds changed files without a custom message | Builds `[auto] <N> files: <path> (modified\|added\|removed), ...` deterministically from the sorted diff |
+| **Auto message** | `commit` (or `push` auto-commit) finds changed files without a custom message | Builds `[auto] <N> files: <path> (modified\|added\|removed), ...` deterministically from the sorted diff |
 | **Project detection** | `run` is typed in a folder | Evaluates in strict order (first match wins), prints the command, and executes with `shell: false` and separate argument arrays:<br>1. `package.json` with `scripts.start` -> runs `npm install` first if dependencies exist & `node_modules` is missing, then `npm start`<br>2. `index.html` -> opens in default browser<br>3. `main.py` / `app.py` -> `python <file>`<br>4. `go.mod` / `main.go` -> `go run .` / `go run main.go`<br>5. `Cargo.toml` -> `cargo run`<br>6. `Makefile` / `makefile` -> `make`<br>7. None -> prints everything it looked for and stops |
-| **Safe backup & quota check** | `push` or `restore` runs | Verifies store folder exists (`ready` vs `missing`), latest snapshot matches `lastSeenSnapshotId` with no forks (`changed-elsewhere`), and on `push` verifies projected store size is within `maxSizeMb` before writing |
+| **Safe backup & quota check** | `commit`, `push`, or `restore` runs | Verifies local/backup store availability (`ready` vs `missing`), detects divergence or backup-already-ahead (`changed-elsewhere`), verifies every object hash in backup on `push`, and enforces `maxSizeMb` before writing |
 
 ---
 
-## Precision Test Index (All 91 Tests Mapped 1-to-1)
+## Precision Test Index (All 101 Tests Mapped 1-to-1)
 
 Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
-### `test/engine.test.js` (28 tests)
+### `test/engine.test.js` (34 tests)
 - `starts with empty history and ready state on a fresh store`
-- `returns a defined message without crashing when pushing an empty folder`
-- `pushes files, generates an auto message, and verifies every object`
+- `returns a defined message without crashing when committing an empty folder`
+- `commits files to local store, generates an auto message, and verifies every object`
 - `uses a custom commit message when provided`
 - `refuses to create a duplicate snapshot when nothing changed`
-- `deduplicates identical content across files and pushes`
+- `deduplicates identical content across files and commits`
 - `saves and restores an empty (0-byte) file identically`
 - `round-trips Unicode and emoji file names and content identically`
 - `round-trips arbitrary binary bytes (0x00..0xFF) identically`
@@ -154,16 +176,22 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `refuses restore when any stored object is corrupted and writes nothing to workspace`
 - `refuses restore when a snapshot manifest itself has been tampered with`
 - `refuses restore when a stored object is missing`
-- `stops push and restore when storage is missing (unmounted)`
-- `stops push and restore when storage changed elsewhere (another machine pushed)`
+- `stops commit and restore when local storage is missing (unmounted)`
+- `stops commit and restore when local storage changed elsewhere`
 - `detects concurrent forked tips in storage as changed-elsewhere`
 - `computes pure file-map diffs deterministically`
 - `refuses restore if a crafted manifest with a valid hash contains a traversal path`
 - `handles filenames matching Object.prototype keys safely (constructor, toString)`
-- `enforces maxSizeMb on push, refuses before writing when over limit, and respects deduplication`
+- `enforces maxSizeMb on commit, refuses before writing when over limit, and respects deduplication`
 - `rejects invalid maxSizeMb values cleanly`
+- `refuses push with NO_BACKUP_CONFIGURED when no backup storage is set`
+- `auto-commits working changes and copies only missing verified objects and snapshots to backup`
+- `refuses push when the backup folder is missing (unmounted)`
+- `refuses push when an existing object in the backup is corrupted and writes no new snapshot to backup`
+- `refuses push when projected size exceeds maxSizeMb without writing to local or backup`
+- `refuses push when the backup is already ahead (changed elsewhere)`
 
-### `test/storage.test.js` (16 tests)
+### `test/storage.test.js` (18 tests)
 - `init on a fresh folder creates local store with empty history`
 - `init run twice keeps existing snapshots and returns a warning`
 - `throws NOT_INITIALIZED when loading a folder before init`
@@ -172,14 +200,16 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `round-trips empty file, Unicode/emoji names & content, and a 5 MB file on real disk`
 - `refuses restore on disk when a stored object is corrupted and touches nothing`
 - `refuses restore on disk when a snapshot JSON file is corrupted`
-- `supports Drive-synced folder storage and stops cleanly when folder is missing (unmounted)`
-- `detects changed-elsewhere when a second machine pushes to the same Drive folder`
+- `supports optional backup folder sync on push and stops cleanly when backup folder is missing`
+- `detects backup already ahead when a second project folder pushes to the same backup folder`
+- `refuses disk push when an object inside the backup folder is corrupted`
+- `allows setting a backup folder later with setProjectBackup without wiping local snapshots`
 - `ignores OS/Drive metadata files like desktop.ini inside snapshots directory`
 - `atomicWriteFile overwrites target cleanly and leaves no temp files`
 - `DiskWorkspace refuses any path escaping the project folder on apply`
-- `persists maxSizeMb in config.json and refuses disk push exceeding limit`
+- `persists maxSizeMb in config.json and refuses disk commit exceeding limit`
 - `rejects corrupted negative maxSizeMb in config.json with INVALID_CONFIG`
-- `leaves zero objects, snapshots, or temp files when first push exceeds maxSizeMb, and allows deduplicated re-push within limit`
+- `leaves zero objects, snapshots, or temp files when first commit exceeds maxSizeMb, and allows deduplicated re-commit within limit`
 
 ### `test/rules.test.js` (14 tests)
 - `formats modified, added, and removed files matching the documented example`
@@ -209,16 +239,18 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `logs in, rejects wrong credentials, expires sessions, and clears cookie on logout`
 - `locks login after repeated wrong passwords and unlocks after lockout window`
 
-### `test/cli.test.js` (15 tests)
+### `test/cli.test.js` (17 tests)
 - `parses plain words, quoted arguments, and preserves Windows backslashes`
 - `rejects unclosed quotes cleanly`
-- `fails with non-zero exit code and no stack trace when running push before init`
-- `handles empty folder push with a defined message and no crash`
-- `runs complete local lifecycle: init, push, status, diff, history, restore`
+- `exposes commitx, commit, push, and run bin entries in package.json and runs bare commands`
+- `fails with non-zero exit code and no stack trace when running commands before init`
+- `handles empty folder commit with a defined message and no crash`
+- `runs complete local lifecycle: init, commit, status, diff, history, restore`
 - `refuses restore on corrupted object or malformed id with exit code 1 and no stack trace`
-- `stops cleanly when Drive-backed store is missing or changed elsewhere`
+- `tells user how to configure a backup when push runs with no backup set, and syncs once backup is set`
+- `stops cleanly on hostile backup cases: missing backup, corrupted backup object, and backup already ahead`
 - `handles run command: unknown folder lists checked stacks and auto-runs Node without Enter`
-- `asks for storage folder and size limit in MB during init, and refuses push over limit`
+- `asks for local folder, optional backup folder, and size limit in MB during init, and refuses oversize commit/push`
 - `runs a crashing project without hanging on open stdin and reports its exit code cleanly`
 - `installs missing local node_modules then starts a Node project automatically on run`
 - `executes a Python main.py project automatically on run when python is installed`
@@ -244,16 +276,18 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 
 CommitX is intentionally small and honest about what it does not do:
 
-- **Web login protects the web page only — files on disk are NOT encrypted:** The `scryptSync` username/password and `HttpOnly; SameSite=Strict` cookie protect access to the local `127.0.0.1` web viewer only. Stored snapshots, objects, and project files inside the local or Drive-synced folder remain plain unencrypted files, so anyone with disk or Drive-folder access can read them.
+- **Bare global command names (`commit`, `push`, `run`):** `npm link` registers `commit`, `push`, and `run` on your `PATH` alongside `commitx`. If you already have another tool or shell alias with one of those names, `npm link` may conflict or shadow it; you can always invoke `commitx commit`, `commitx push`, and `commitx run` explicitly.
+- **One-way backup push (no pull or merge):** `push` copies missing verified snapshots and objects from the local store to the configured backup folder. If another machine already pushed to the same backup folder (`changed-elsewhere`), CommitX stops and warns rather than pulling or merging.
+- **Backup verification cost on large backups:** `push` verifies existing backup object hashes before writing new snapshots so corruption in the backup is caught loudly; on very large backup stores, this takes longer proportionally to total stored bytes.
+- **Web login protects the web page only — files on disk are NOT encrypted:** The `scryptSync` username/password and `HttpOnly; SameSite=Strict` cookie protect access to the local `127.0.0.1` web viewer only. Stored snapshots, objects, and project files inside the local or backup folder remain plain unencrypted files, so anyone with disk or Drive-folder access can read them.
 - **Single global login lockout counter on `127.0.0.1`:** Because `commitx web` listens only on `127.0.0.1`, all local requests come from the same machine and share **one in-memory failure counter**. **5 consecutive failed logins** lock out login for **60 seconds** (`HTTP 429 Too Many Requests` with `Retry-After`). Any local process or browser tab guessing wrong 5 times will lock you out of the web page for 60 seconds (or until `commitx web` is restarted, since the counter and sessions live in memory).
-- **No merging:** If two machines write to the same Drive-synced store, CommitX detects the divergence (`changed-elsewhere`) and stops instead of attempting an automatic merge.
 - **No branches or tags:** History is a single linear chain of snapshots.
-- **No direct GitHub or Google Drive API:** Cloud backup works by pointing storage at a folder synced by Google Drive for Desktop. Without a local sync folder app, only local storage is available.
+- **No direct GitHub or Google Drive API:** Cloud backup works by pointing the backup folder at a folder synced by Google Drive for Desktop. Without a local sync folder app, only local storage and local backup folders are available.
 - **Not compatible with Git:** CommitX cannot read or write `.git` repositories.
 - **Limited project detection:** `run` recognizes only the six explicit project rules (Node `package.json`, static `index.html`, Python `main.py`/`app.py`, Go `go.mod`/`main.go`, Rust `Cargo.toml`, and `Makefile`). Running projects still requires the corresponding runtime (`node`/`npm`, `python`, `go`, `cargo`, `make`) on the machine; Node projects with missing `node_modules` and external registry dependencies require internet for `npm install` itself.
 - **Read-only web UI & local-only access:** `commitx web` listens strictly on `127.0.0.1` and does not accept commits or restores from the browser (use the CLI for write operations). Sessions are kept in memory, so restarting `commitx web` requires signing in again.
 - **Whole-file storage (no delta compression):** Modifying 1 byte of a large file stores the full new version under its new SHA-256 hash.
-- **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `push`/`status`.
+- **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `commit`/`status`.
 - **Empty directories, symbolic links, and POSIX mode bits:** CommitX tracks regular file contents (`path -> hash`); empty directories are not recorded, symbolic links are skipped during scan and rejected during restore to prevent path escape, and executable permission bits are not stored in manifests.
 - **Manual browser & TTY checks not simulated in `node --test`:** Visual rendering at 375px/768px in DevTools, reloading with Wi-Fi physically disabled, live interactive TTY `Ctrl+C` signals, and clicking the real browser Back button after logout are supported by the implementation (`@media` breakpoints, zero external URLs + `default-src 'self'` CSP, `SIGINT` handlers, `Cache-Control: no-store` + DOM clearing) and should be verified directly in your own browser and terminal.
 

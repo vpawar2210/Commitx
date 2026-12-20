@@ -7,10 +7,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { parseCommandLine } from '../cli.js';
-import { CommitXEngine, CommitXError } from '../src/engine.js';
-import { FolderStorage } from '../src/storage.js';
+import { CommitXError } from '../src/engine.js';
 
-const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli.js');
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = path.join(ROOT_DIR, 'cli.js');
+const BIN_COMMIT = path.join(ROOT_DIR, 'bin', 'commit.js');
+const BIN_PUSH = path.join(ROOT_DIR, 'bin', 'push.js');
+const BIN_RUN = path.join(ROOT_DIR, 'bin', 'run.js');
 const tempDirs = [];
 
 function makeTempDir(prefix = 'commitx-cli-') {
@@ -19,16 +22,20 @@ function makeTempDir(prefix = 'commitx-cli-') {
   return dir;
 }
 
-function runCli(args, options = {}) {
+function runScript(scriptPath, args, options = {}) {
   const commitxHome = options.commitxHome ?? makeTempDir('commitx-home-');
   const env = { ...process.env, COMMITX_HOME: commitxHome, ...(options.env || {}) };
-  return spawnSync(process.execPath, [CLI_PATH, ...args], {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: options.cwd,
     input: options.input ?? '',
     encoding: 'utf8',
     env,
     timeout: 15000,
   });
+}
+
+function runCli(args, options = {}) {
+  return runScript(CLI_PATH, args, options);
 }
 
 function assertNoStackTrace(output) {
@@ -44,34 +51,78 @@ afterEach(() => {
 
 describe('CLI command line parser', () => {
   it('parses plain words, quoted arguments, and preserves Windows backslashes', () => {
-    assert.deepEqual(parseCommandLine('push "fix login bug"'), ['push', 'fix login bug']);
-    assert.deepEqual(parseCommandLine("init drive 'G:\\My Drive\\CommitX'"), [
+    assert.deepEqual(parseCommandLine('commit "fix login bug"'), ['commit', 'fix login bug']);
+    assert.deepEqual(parseCommandLine("init --backup 'G:\\My Drive\\CommitX'"), [
       'init',
-      'drive',
+      '--backup',
       'G:\\My Drive\\CommitX',
     ]);
-    assert.deepEqual(parseCommandLine('init drive G:\\MyDrive\\CommitX'), [
-      'init',
-      'drive',
+    assert.deepEqual(parseCommandLine('backup G:\\MyDrive\\CommitX'), [
+      'backup',
       'G:\\MyDrive\\CommitX',
     ]);
-    assert.deepEqual(parseCommandLine('push "say \\"hi\\""'), ['push', 'say "hi"']);
+    assert.deepEqual(parseCommandLine('commit "say \\"hi\\""'), ['commit', 'say "hi"']);
   });
 
   it('rejects unclosed quotes cleanly', () => {
     assert.throws(
-      () => parseCommandLine('push "unclosed message'),
+      () => parseCommandLine('commit "unclosed message'),
       (err) => err instanceof CommitXError && err.code === 'INVALID_COMMAND'
     );
   });
 });
 
 describe('CommitX CLI end-to-end & hostile input tests', () => {
-  it('fails with non-zero exit code and no stack trace when running push before init', () => {
+  it('exposes commitx, commit, push, and run bin entries in package.json and runs bare commands', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+    assert.equal(pkg.bin.commitx, './cli.js');
+    assert.equal(pkg.bin.commit, './bin/commit.js');
+    assert.equal(pkg.bin.push, './bin/push.js');
+    assert.equal(pkg.bin.run, './bin/run.js');
+
+    const dir = makeTempDir('commitx-bare-');
+    const backupDir = path.join(makeTempDir('commitx-bare-bk-'), 'backup');
+    assert.equal(runCli(['init', '--local', '--backup', backupDir], { cwd: dir }).status, 0);
+
+    // Bare `commit` saves verified snapshot to local store
+    fs.writeFileSync(path.join(dir, 'index.js'), 'console.log("BARE_RUN_OK");\n');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'bare-demo', scripts: { start: 'node index.js' } })
+    );
+    const cRes = runScript(BIN_COMMIT, ['-m', 'bare commit snapshot'], { cwd: dir });
+    assert.equal(cRes.status, 0, `stderr:\n${cRes.stderr}`);
+    assert.match(cRes.stdout, /01 \/\/ COMMIT/);
+    assert.match(cRes.stdout, /bare commit snapshot/);
+    assert.match(cRes.stdout, /verified 2 files/);
+
+    // Bare `push` syncs local commit (and auto-commits new edit) to backup
+    fs.writeFileSync(path.join(dir, 'extra.txt'), 'synced via bare push\n');
+    const pRes = runScript(BIN_PUSH, ['bare push msg'], { cwd: dir });
+    assert.equal(pRes.status, 0, `stderr:\n${pRes.stderr}`);
+    assert.match(pRes.stdout, /01 \/\/ PUSH/);
+    assert.match(pRes.stdout, /bare push msg/);
+    assert.equal(fs.readdirSync(path.join(backupDir, 'snapshots')).length, 2);
+
+    // Bare `run` auto-detects and runs Node project without asking
+    const rRes = runScript(BIN_RUN, [], { cwd: dir });
+    assert.equal(rRes.status, 0, `stderr:\n${rRes.stderr}`);
+    assert.match(rRes.stdout, /npm start/);
+    assert.match(rRes.stdout, /BARE_RUN_OK/);
+  });
+
+  it('fails with non-zero exit code and no stack trace when running commands before init', () => {
     const dir = makeTempDir();
     fs.writeFileSync(path.join(dir, 'app.js'), 'console.log(1);');
 
-    for (const cmd of [['push'], ['status'], ['history'], ['diff', 'abcd'], ['restore', 'abcd']]) {
+    for (const cmd of [
+      ['commit'],
+      ['push'],
+      ['status'],
+      ['history'],
+      ['diff', 'abcd'],
+      ['restore', 'abcd'],
+    ]) {
       const res = runCli(cmd, { cwd: dir });
       assert.notEqual(res.status, 0, `Expected non-zero exit for ${cmd.join(' ')}`);
       assert.match(res.stderr, /NOT_INITIALIZED/);
@@ -79,41 +130,40 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     }
   });
 
-  it('handles empty folder push with a defined message and no crash', () => {
+  it('handles empty folder commit with a defined message and no crash', () => {
     const dir = makeTempDir();
     assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
 
-    const pushRes = runCli(['push'], { cwd: dir });
-    assert.equal(pushRes.status, 0);
-    assert.match(pushRes.stdout, /Nothing to push|empty/i);
+    const commitRes = runCli(['commit'], { cwd: dir });
+    assert.equal(commitRes.status, 0);
+    assert.match(commitRes.stdout, /Nothing to commit|empty/i);
 
     const histRes = runCli(['history'], { cwd: dir });
     assert.equal(histRes.status, 0);
     assert.match(histRes.stdout, /History is empty/i);
   });
 
-  it('runs complete local lifecycle: init, push, status, diff, history, restore', () => {
+  it('runs complete local lifecycle: init, commit, status, diff, history, restore', () => {
     const dir = makeTempDir();
     assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
 
     fs.writeFileSync(path.join(dir, 'app.js'), 'console.log("v1");\n');
     fs.writeFileSync(path.join(dir, 'old.txt'), 'remove later\n');
 
-    const push1 = runCli(['push'], { cwd: dir });
-    assert.equal(push1.status, 0);
-    assert.match(push1.stdout, /01 \/\/ PUSH/);
-    assert.match(push1.stdout, /verified 2 files/);
-    assert.equal(push1.stdout.includes('\x1b['), false); // piped -> no ANSI codes
+    const c1 = runCli(['commit'], { cwd: dir });
+    assert.equal(c1.status, 0);
+    assert.match(c1.stdout, /01 \/\/ COMMIT/);
+    assert.match(c1.stdout, /verified 2 files/);
+    assert.equal(c1.stdout.includes('\x1b['), false);
 
-    // Extract 7-char snapshot prefix from output
-    const match1 = push1.stdout.match(/snapshot\s+([0-9a-f]{7})/);
-    assert.ok(match1, `Expected snapshot prefix in:\n${push1.stdout}`);
+    const match1 = c1.stdout.match(/snapshot\s+([0-9a-f]{7})/);
+    assert.ok(match1, `Expected snapshot prefix in:\n${c1.stdout}`);
     const snap1Prefix = match1[1];
 
-    // Second push with no changes -> "Nothing to push"
-    const pushNoop = runCli(['push'], { cwd: dir });
-    assert.equal(pushNoop.status, 0);
-    assert.match(pushNoop.stdout, /Nothing to push/i);
+    // Second commit with no changes -> "Nothing to commit"
+    const cNoop = runCli(['commit'], { cwd: dir });
+    assert.equal(cNoop.status, 0);
+    assert.match(cNoop.stdout, /Nothing to commit/i);
 
     // Running init a second time warns and preserves snapshots
     const initAgain = runCli(['init', '--local'], { cwd: dir });
@@ -137,9 +187,9 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.match(diffRes.stdout, /app\.js/);
     assert.match(diffRes.stdout, /old\.txt/);
 
-    const push2 = runCli(['push', '-m', 'Add styles and update app'], { cwd: dir });
-    assert.equal(push2.status, 0);
-    assert.match(push2.stdout, /Add styles and update app/);
+    const c2 = runCli(['commit', '-m', 'Add styles and update app'], { cwd: dir });
+    assert.equal(c2.status, 0);
+    assert.match(c2.stdout, /Add styles and update app/);
 
     const histRes = runCli(['history'], { cwd: dir });
     assert.equal(histRes.status, 0);
@@ -148,7 +198,6 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     const idx1 = histLines.findIndex((l) => l.includes(snap1Prefix));
     assert.ok(idx2 >= 0 && idx1 > idx2, 'History should list newest snapshot first');
 
-    // Restore first snapshot by short prefix
     const restoreRes = runCli(['restore', snap1Prefix], { cwd: dir });
     assert.equal(restoreRes.status, 0);
     assert.match(restoreRes.stdout, /Restored 2 files/);
@@ -162,13 +211,11 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
     fs.writeFileSync(path.join(dir, 'secret.txt'), 'original');
 
-    const pushRes = runCli(['push'], { cwd: dir });
-    const snapPrefix = pushRes.stdout.match(/snapshot\s+([0-9a-f]{7})/)[1];
+    const cRes = runCli(['commit'], { cwd: dir });
+    const snapPrefix = cRes.stdout.match(/snapshot\s+([0-9a-f]{7})/)[1];
 
-    // Mutate live working copy
     fs.writeFileSync(path.join(dir, 'secret.txt'), 'live working copy');
 
-    // Hostile/malformed snapshot IDs
     for (const badId of ['../secret', 'not-hex!', 'ab', '0'.repeat(64)]) {
       const badRestore = runCli(['restore', badId], { cwd: dir });
       assert.equal(badRestore.status, 1);
@@ -176,7 +223,6 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
       assert.equal(fs.readFileSync(path.join(dir, 'secret.txt'), 'utf8'), 'live working copy');
     }
 
-    // Corrupt the stored object directly on disk
     const objectsRoot = path.join(dir, '.commitx', 'objects');
     const subDir = fs.readdirSync(objectsRoot)[0];
     const objFile = fs.readdirSync(path.join(objectsRoot, subDir))[0];
@@ -189,45 +235,71 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.equal(fs.readFileSync(path.join(dir, 'secret.txt'), 'utf8'), 'live working copy');
   });
 
-  it('stops cleanly when Drive-backed store is missing or changed elsewhere', () => {
-    const dir = makeTempDir('commitx-drive-cli-');
-    const driveStore = path.join(makeTempDir('commitx-drive-sync-'), 'SyncedVault');
+  it('tells user how to configure a backup when push runs with no backup set, and syncs once backup is set', () => {
+    const dir = makeTempDir('commitx-nobk-');
+    const backupDir = path.join(makeTempDir('commitx-setbk-'), 'backup-vault');
 
-    assert.equal(runCli(['init', '--drive', driveStore], { cwd: dir }).status, 0);
-    fs.writeFileSync(path.join(dir, 'main.txt'), 'v1');
-    const push1 = runCli(['push'], { cwd: dir });
-    assert.equal(push1.status, 0);
-    const snap1 = push1.stdout.match(/snapshot\s+([0-9a-f]{7})/)[1];
+    assert.equal(runCli(['init', '--local'], { cwd: dir }).status, 0);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
 
-    // Another machine pushes to the same Drive store
-    const storeB = new FolderStorage(driveStore);
-    const existingList = storeB.listSnapshots();
-    const engineB = new CommitXEngine(storeB, {
-      storageType: 'drive',
-      lastSeenSnapshotId: existingList[0].id,
-    });
-    engineB.push({ 'main.txt': 'v2 from another machine' });
+    // Push without backup explains how to set one and exits 1
+    const noBk = runCli(['push'], { cwd: dir });
+    assert.equal(noBk.status, 1);
+    assert.match(noBk.stderr, /NO_BACKUP_CONFIGURED/);
+    assert.match(noBk.stderr, /backup/i);
+    assertNoStackTrace(noBk.stderr);
 
-    fs.writeFileSync(path.join(dir, 'main.txt'), 'v2 local');
-    const clashPush = runCli(['push'], { cwd: dir });
-    assert.equal(clashPush.status, 1);
-    assert.match(clashPush.stderr, /STORAGE_CHANGED_ELSEWHERE/);
-    assertNoStackTrace(clashPush.stderr);
+    // Attach backup via `commitx backup <folder>`, then push auto-commits & syncs!
+    const setBk = runCli(['backup', backupDir], { cwd: dir });
+    assert.equal(setBk.status, 0, `stderr:\n${setBk.stderr}`);
 
-    const clashRestore = runCli(['restore', snap1], { cwd: dir });
-    assert.equal(clashRestore.status, 1);
-    assert.match(clashRestore.stderr, /STORAGE_CHANGED_ELSEWHERE/);
+    const pushOk = runCli(['push'], { cwd: dir });
+    assert.equal(pushOk.status, 0, `stderr:\n${pushOk.stderr}`);
+    assert.equal(fs.readdirSync(path.join(backupDir, 'snapshots')).length, 1);
+  });
 
-    // Remove the Drive folder to simulate Drive not mounted
-    fs.rmSync(driveStore, { recursive: true, force: true });
-    const missingPush = runCli(['push'], { cwd: dir });
+  it('stops cleanly on hostile backup cases: missing backup, corrupted backup object, and backup already ahead', () => {
+    const dirA = makeTempDir('commitx-bk-a-');
+    const dirB = makeTempDir('commitx-bk-b-');
+    const sharedBackup = path.join(makeTempDir('commitx-bk-shared-'), 'SyncedVault');
+
+    assert.equal(runCli(['init', '--local', '--backup', sharedBackup], { cwd: dirA }).status, 0);
+    assert.equal(runCli(['init', '--local', '--backup', sharedBackup], { cwd: dirB }).status, 0);
+
+    // Machine A pushes v1
+    fs.writeFileSync(path.join(dirA, 'keep.txt'), 'unchanged');
+    fs.writeFileSync(path.join(dirA, 'main.txt'), 'v1');
+    const pushA1 = runCli(['push'], { cwd: dirA });
+    assert.equal(pushA1.status, 0, `stderr:\n${pushA1.stderr}`);
+
+    // Machine B pushes without syncing -> backup already ahead (changed elsewhere)
+    fs.writeFileSync(path.join(dirB, 'main.txt'), 'v1 from B');
+    const aheadPush = runCli(['push'], { cwd: dirB });
+    assert.equal(aheadPush.status, 1);
+    assert.match(aheadPush.stderr, /STORAGE_CHANGED_ELSEWHERE/);
+    assertNoStackTrace(aheadPush.stderr);
+
+    // Corrupt an object in the backup folder -> Machine A push detects corruption & refuses
+    const bkObjects = path.join(sharedBackup, 'objects');
+    const firstSub = fs.readdirSync(bkObjects)[0];
+    const firstObj = fs.readdirSync(path.join(bkObjects, firstSub))[0];
+    fs.writeFileSync(path.join(bkObjects, firstSub, firstObj), 'CORRUPTED IN BACKUP');
+
+    fs.writeFileSync(path.join(dirA, 'main.txt'), 'v2');
+    const corruptPush = runCli(['push'], { cwd: dirA });
+    assert.equal(corruptPush.status, 1);
+    assert.match(corruptPush.stderr, /CORRUPTED_OBJECT/);
+    assertNoStackTrace(corruptPush.stderr);
+
+    // Remove backup folder -> Machine A push stops with STORAGE_MISSING
+    fs.rmSync(sharedBackup, { recursive: true, force: true });
+    const missingPush = runCli(['push'], { cwd: dirA });
     assert.equal(missingPush.status, 1);
     assert.match(missingPush.stderr, /STORAGE_MISSING/);
     assertNoStackTrace(missingPush.stderr);
   });
 
   it('handles run command: unknown folder lists checked stacks and auto-runs Node without Enter', () => {
-    // 1. Unknown project type -> lists all 6 checked stacks & exits non-zero
     const emptyDir = makeTempDir();
     const noType = runCli(['run'], { cwd: emptyDir });
     assert.equal(noType.status, 1);
@@ -240,7 +312,6 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.match(noType.stderr, /Makefile/);
     assertNoStackTrace(noType.stderr);
 
-    // 2. Node project inside a folder with spaces and quotes runs automatically (no Enter needed!)
     const base = makeTempDir();
     const trickyProject = path.join(base, "my 'app' project");
     fs.mkdirSync(trickyProject, { recursive: true });
@@ -259,24 +330,30 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.match(executed.stdout, /COMMITX_RUN_OK/);
   });
 
-  it('asks for storage folder and size limit in MB during init, and refuses push over limit', () => {
+  it('asks for local folder, optional backup folder, and size limit in MB during init, and refuses oversize commit/push', () => {
     const dir = makeTempDir();
+    const backupDir = path.join(makeTempDir('commitx-init-bk-'), 'backup');
 
-    // Interactive init: local, default folder, 0.2 MB limit
+    // Interactive init: default local folder, backup folder provided, 0.2 MB limit
     const initRes = runCli(['init'], {
       cwd: dir,
-      input: 'local\n\n0.2\n',
+      input: `\n${backupDir}\n0.2\n`,
     });
     assert.equal(initRes.status, 0, `stderr:\n${initRes.stderr}`);
     assert.match(initRes.stdout, /limit 0\.2 MB/);
 
-    // Small file pushes cleanly
+    // Small file pushes cleanly to local + backup
     fs.writeFileSync(path.join(dir, 'small.txt'), 'fits cleanly');
     const okPush = runCli(['push'], { cwd: dir });
-    assert.equal(okPush.status, 0);
+    assert.equal(okPush.status, 0, `stderr:\n${okPush.stderr}`);
 
-    // Large file (300 KB > 0.2 MB) is refused with STORAGE_SIZE_LIMIT and exit code 1
+    // Large file (300 KB > 0.2 MB) is refused on both commit and push with STORAGE_SIZE_LIMIT
     fs.writeFileSync(path.join(dir, 'too-big.bin'), Buffer.alloc(300 * 1024, 0x42));
+    const overCommit = runCli(['commit'], { cwd: dir });
+    assert.equal(overCommit.status, 1);
+    assert.match(overCommit.stderr, /STORAGE_SIZE_LIMIT/);
+    assertNoStackTrace(overCommit.stderr);
+
     const overPush = runCli(['push'], { cwd: dir });
     assert.equal(overPush.status, 1);
     assert.match(overPush.stderr, /STORAGE_SIZE_LIMIT/);
@@ -294,17 +371,17 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     // Interactive init also rejects 0, -5, abc, and empty answer for size limit
     for (const badInput of ['0', '-5', 'abc', '']) {
       const iDir = makeTempDir();
-      const res = runCli(['init'], { cwd: iDir, input: `local\n\n${badInput}\n` });
+      const res = runCli(['init'], { cwd: iDir, input: `\n\n${badInput}\n` });
       assert.equal(res.status, 1, `Expected exit 1 for interactive limit "${badInput}"`);
       assert.match(res.stderr, /INVALID_INPUT/);
       assertNoStackTrace(res.stderr);
     }
 
-    // Unwritable / non-directory storage path gives clear error
+    // Unwritable / non-directory backup path gives clear error
     const blockDir = makeTempDir();
     fs.writeFileSync(path.join(blockDir, 'not-a-dir.txt'), 'file');
     const unwritable = runCli(
-      ['init', '--drive', path.join(blockDir, 'not-a-dir.txt', 'store'), '--max-size', '10'],
+      ['init', '--backup', path.join(blockDir, 'not-a-dir.txt', 'store'), '--max-size', '10'],
       { cwd: blockDir }
     );
     assert.equal(unwritable.status, 1);
@@ -324,7 +401,6 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
       const child = spawn(process.execPath, [CLI_PATH, 'run'], {
         cwd: dir,
         env: { ...process.env, COMMITX_HOME: commitxHome },
-        // Keep stdin open as a pipe (mimicking a real terminal where stdin is NOT at EOF)
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
@@ -420,16 +496,17 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     const dir = makeTempDir();
     fs.writeFileSync(path.join(dir, 'hello.js'), 'console.log("hi");\n');
 
+    // Interactive init answers: local folder (default), backup folder (skip), size limit (50 MB)
     const sessionInput = [
       'init',
-      'local',
+      '',
       '',
       '50',
-      'push',
+      'commit',
       'status',
       'history',
       'notacommand',
-      'push "unclosed quote',
+      'commit "unclosed quote',
       'help',
       'exit',
       '',
@@ -440,7 +517,7 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.equal(res.stdout.includes('\x1b['), false);
     assert.match(res.stdout, /COMMITX \/\/ version vault/);
     assert.match(res.stdout, /01 \/\/ INIT/);
-    assert.match(res.stdout, /02 \/\/ PUSH/);
+    assert.match(res.stdout, /02 \/\/ COMMIT/);
     assert.match(res.stdout, /verified 1 file/);
     assert.match(res.stdout, /03 \/\/ STATUS/);
     assert.match(res.stdout, /04 \/\/ HISTORY/);
@@ -455,11 +532,11 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
     assert.equal(banana.status, 1);
     assert.match(banana.stderr, /INVALID_COMMAND/);
     assert.match(banana.stdout, /COMMANDS/);
-    assert.match(banana.stdout, /init/);
+    assert.match(banana.stdout, /commit/);
     assert.match(banana.stdout, /restore <id>/);
     assertNoStackTrace(banana.stderr);
 
-    for (const args of [['diff'], ['restore'], ['push', '-m'], ['init', 'drive']]) {
+    for (const args of [['diff'], ['restore'], ['commit', '-m'], ['push', '-m'], ['backup']]) {
       const res = runCli(args, { cwd: dir });
       assert.equal(res.status, 1, `Expected exit 1 for ${args.join(' ')}`);
       assert.match(res.stderr, /INVALID_COMMAND/);

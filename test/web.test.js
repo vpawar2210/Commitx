@@ -181,14 +181,14 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'const v = 1;\nconsole.log(v);\n');
     fs.writeFileSync(path.join(dir, 'README.md'), '# Demo\n');
     const loaded1 = loadProject(dir);
-    const c1 = loaded1.engine.push(loaded1.workspace.scan(), { message: 'Initial commit' }).snapshot;
+    const c1 = loaded1.engine.commit(loaded1.workspace.scan(), { message: 'Initial commit' }).snapshot;
 
     // Commit 2: modify src/app.js, add binary file, remove README.md
     fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'const v = 2;\nconsole.log(v);\nconsole.log("done");\n');
     fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
     fs.rmSync(path.join(dir, 'README.md'));
     const loaded2 = loadProject(dir);
-    const c2 = loaded2.engine.push(loaded2.workspace.scan()).snapshot;
+    const c2 = loaded2.engine.commit(loaded2.workspace.scan()).snapshot;
 
     const { url } = await startIsolatedServer(dir);
     const setupRes = await fetch(`${url}/api/auth/setup`, {
@@ -346,7 +346,7 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     for (let i = 1; i <= 105; i += 1) {
       fs.writeFileSync(path.join(heavyDir, 'counter.txt'), `iteration ${i}\n`);
       const loaded = loadProject(heavyDir);
-      loaded.engine.push(loaded.workspace.scan(), { message: `Commit #${i}` });
+      loaded.engine.commit(loaded.workspace.scan(), { message: `Commit #${i}` });
     }
 
     const { url } = await startIsolatedServer(emptyDir, { repoDirs: [emptyDir, heavyDir] });
@@ -389,14 +389,14 @@ describe('CommitX Offline Read-Only GitHub-Style Web Vault', () => {
     initProject(dir, { storageType: 'local', register: false });
     fs.writeFileSync(path.join(dir, 'a.txt'), 'line 1\n');
     fs.writeFileSync(path.join(dir, 'old.txt'), 'remove me\n');
-    const c1 = loadProject(dir).engine.push(loadProject(dir).workspace.scan(), {
+    const c1 = loadProject(dir).engine.commit(loadProject(dir).workspace.scan(), {
       message: 'First commit',
     }).snapshot;
 
     fs.writeFileSync(path.join(dir, 'a.txt'), 'line 1\nline 2\n');
     fs.writeFileSync(path.join(dir, 'b.txt'), 'added file\n');
     fs.rmSync(path.join(dir, 'old.txt'));
-    const c2 = loadProject(dir).engine.push(loadProject(dir).workspace.scan(), {
+    const c2 = loadProject(dir).engine.commit(loadProject(dir).workspace.scan(), {
       message: 'Second commit',
     }).snapshot;
 

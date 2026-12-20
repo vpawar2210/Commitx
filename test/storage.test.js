@@ -5,13 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { CommitXEngine, CommitXError, sha256 } from '../src/engine.js';
+import { CommitXError, sha256 } from '../src/engine.js';
 import {
-  FolderStorage,
   DiskWorkspace,
   atomicWriteFile,
   initProject,
   loadProject,
+  setProjectBackup,
 } from '../src/storage.js';
 
 const tempDirs = [];
@@ -61,8 +61,8 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
 
     fs.writeFileSync(path.join(projectDir, 'hello.txt'), 'keep this snapshot');
     const loaded = loadProject(projectDir);
-    const pushed = loaded.engine.push(loaded.workspace.scan());
-    assert.equal(pushed.created, true);
+    const saved = loaded.engine.commit(loaded.workspace.scan());
+    assert.equal(saved.created, true);
 
     const secondInit = initProject(projectDir, { storageType: 'local' });
     assert.equal(secondInit.created, false);
@@ -72,7 +72,7 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     const reloaded = loadProject(projectDir);
     const history = reloaded.engine.history();
     assert.equal(history.length, 1);
-    assert.equal(history[0].id, pushed.snapshot.id);
+    assert.equal(history[0].id, saved.snapshot.id);
   });
 
   it('throws NOT_INITIALIZED when loading a folder before init', () => {
@@ -102,17 +102,16 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     fs.writeFileSync(path.join(projectDir, 'note.txt'), content);
 
     const { engine, workspace, storePath } = loadProject(projectDir);
-    const pushed = engine.push(workspace.scan());
+    const saved = engine.commit(workspace.scan());
     const hash = sha256(content);
 
     const expectedObjPath = path.join(storePath, 'objects', hash.slice(0, 2), hash.slice(2));
-    const expectedSnapPath = path.join(storePath, 'snapshots', `${pushed.snapshot.id}.json`);
+    const expectedSnapPath = path.join(storePath, 'snapshots', `${saved.snapshot.id}.json`);
 
     assert.equal(fs.existsSync(expectedObjPath), true);
     assert.equal(fs.existsSync(expectedSnapPath), true);
     assert.deepEqual(fs.readFileSync(expectedObjPath), content);
 
-    // No leftover atomic temp files
     const snapEntries = fs.readdirSync(path.join(storePath, 'snapshots'));
     assert.equal(snapEntries.some((n) => n.includes('.tmp-')), false);
   });
@@ -131,21 +130,18 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     fs.writeFileSync(unicodeFile, unicodeText, 'utf8');
     fs.writeFileSync(path.join(projectDir, 'large.bin'), fiveMb);
 
-    // Ignored folder should survive restore untouched
     fs.mkdirSync(path.join(projectDir, 'node_modules', 'dep'), { recursive: true });
     fs.writeFileSync(path.join(projectDir, 'node_modules', 'dep', 'keep.js'), 'keep');
 
     const { engine, workspace } = loadProject(projectDir);
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
     assert.equal(s1.files['node_modules/dep/keep.js'], undefined);
 
-    // Wipe tracked files and add an extra file
     fs.rmSync(path.join(projectDir, 'empty.txt'));
     fs.rmSync(unicodeFile);
     fs.writeFileSync(path.join(projectDir, 'large.bin'), 'clobbered');
     fs.writeFileSync(path.join(projectDir, 'extra-after.txt'), 'remove on restore');
 
-    // Restore s1
     const reloaded = loadProject(projectDir);
     reloaded.engine.restore(s1.id, reloaded.workspace);
 
@@ -167,13 +163,11 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     fs.writeFileSync(path.join(projectDir, 'b.txt'), 'beta-v1');
 
     const { engine, workspace, storePath } = loadProject(projectDir);
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
 
-    // Modify working directory
     fs.writeFileSync(path.join(projectDir, 'a.txt'), 'alpha-working');
     fs.writeFileSync(path.join(projectDir, 'b.txt'), 'beta-working');
 
-    // Corrupt object for b.txt directly on disk
     const hashB = s1.files['b.txt'];
     const objPathB = path.join(storePath, 'objects', hashB.slice(0, 2), hashB.slice(2));
     fs.writeFileSync(objPathB, 'CORRUPTED ON DISK');
@@ -184,7 +178,6 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
       (err) => err instanceof CommitXError && err.code === 'CORRUPTED_OBJECT'
     );
 
-    // Working directory files were NOT touched!
     assert.equal(fs.readFileSync(path.join(projectDir, 'a.txt'), 'utf8'), 'alpha-working');
     assert.equal(fs.readFileSync(path.join(projectDir, 'b.txt'), 'utf8'), 'beta-working');
   });
@@ -195,9 +188,8 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     fs.writeFileSync(path.join(projectDir, 'a.txt'), 'v1');
 
     const { engine, workspace, storePath } = loadProject(projectDir);
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
 
-    // Tamper with snapshot manifest on disk
     const snapPath = path.join(storePath, 'snapshots', `${s1.id}.json`);
     const tampered = { ...s1, message: 'tampered on disk' };
     fs.writeFileSync(snapPath, JSON.stringify(tampered, null, 2));
@@ -212,73 +204,114 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     assert.equal(fs.readFileSync(path.join(projectDir, 'a.txt'), 'utf8'), 'v2');
   });
 
-  it('supports Drive-synced folder storage and stops cleanly when folder is missing (unmounted)', () => {
+  it('supports optional backup folder sync on push and stops cleanly when backup folder is missing', () => {
     const projectDir = makeTempDir('commitx-proj-');
-    const driveStore = path.join(makeTempDir('commitx-drive-'), 'MyDrive', 'CommitX-App');
+    const backupDir = path.join(makeTempDir('commitx-backup-'), 'MyDrive', 'CommitX-App');
 
     const initRes = initProject(projectDir, {
-      storageType: 'drive',
-      storePath: driveStore,
+      storageType: 'local',
+      backupPath: backupDir,
     });
     assert.equal(initRes.created, true);
-    assert.equal(initRes.config.storageType, 'drive');
+    assert.equal(initRes.config.backupPath, path.resolve(backupDir));
 
     fs.writeFileSync(path.join(projectDir, 'index.js'), 'console.log(1);');
     const loaded1 = loadProject(projectDir);
-    const s1 = loaded1.engine.push(loaded1.workspace.scan()).snapshot;
-    assert.equal(fs.existsSync(path.join(driveStore, 'snapshots', `${s1.id}.json`)), true);
+    const p1 = loaded1.engine.push(loaded1.workspace.scan());
+    assert.equal(p1.pushed, true);
+    assert.equal(p1.autoCommitted, true);
+    assert.equal(fs.existsSync(path.join(backupDir, 'snapshots', `${p1.snapshot.id}.json`)), true);
 
-    // Simulate Drive unmounted / missing
-    fs.rmSync(driveStore, { recursive: true, force: true });
+    // Local commit still works even when backup folder disappears
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    fs.writeFileSync(path.join(projectDir, 'index.js'), 'console.log(2);');
 
     const loaded2 = loadProject(projectDir);
-    assert.equal(loaded2.engine.getStorageState().state, 'missing');
-
+    assert.equal(loaded2.engine.getBackupState().state, 'missing');
     assert.throws(
       () => loaded2.engine.push(loaded2.workspace.scan()),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_MISSING'
     );
-    assert.throws(
-      () => loaded2.engine.restore(s1.id, loaded2.workspace),
-      (err) => err instanceof CommitXError && err.code === 'STORAGE_MISSING'
-    );
+    // Local commit still succeeds offline!
+    const localCommit = loaded2.engine.commit(loaded2.workspace.scan());
+    assert.equal(localCommit.created, true);
   });
 
-  it('detects changed-elsewhere when a second machine pushes to the same Drive folder', () => {
+  it('detects backup already ahead when a second project folder pushes to the same backup folder', () => {
     const projectA = makeTempDir('commitx-machineA-');
-    const driveStore = path.join(makeTempDir('commitx-shared-drive-'), 'shared-store');
+    const projectB = makeTempDir('commitx-machineB-');
+    const sharedBackup = path.join(makeTempDir('commitx-shared-backup-'), 'shared-backup');
 
-    initProject(projectA, { storageType: 'drive', storePath: driveStore });
+    initProject(projectA, { storageType: 'local', backupPath: sharedBackup });
+    initProject(projectB, { storageType: 'local', backupPath: sharedBackup });
+
     fs.writeFileSync(path.join(projectA, 'app.js'), 'v1 from A');
+    const loadedA = loadProject(projectA);
+    const pA = loadedA.engine.push(loadedA.workspace.scan());
+    assert.equal(pA.pushed, true);
 
-    const loadedA1 = loadProject(projectA);
-    const s1 = loadedA1.engine.push(loadedA1.workspace.scan()).snapshot;
-
-    // Simulate Machine B pointing at the same Drive-synced folder and pushing s2
-    const storageB = new FolderStorage(driveStore);
-    const engineB = new CommitXEngine(storageB, {
-      storageType: 'drive',
-      lastSeenSnapshotId: s1.id,
-    });
-    const s2 = engineB.push({ 'app.js': 'v2 from B' }).snapshot;
-    assert.notEqual(s2.id, s1.id);
-
-    // Machine A tries to push or restore -> detects changed-elsewhere and stops!
-    const loadedA2 = loadProject(projectA);
-    const state = loadedA2.engine.getStorageState();
-    assert.equal(state.state, 'changed-elsewhere');
-    assert.equal(state.expected, s1.id);
-    assert.equal(state.actual, s2.id);
-
-    fs.writeFileSync(path.join(projectA, 'app.js'), 'v2 from A');
+    // Project B tries to push to the same backup without syncing -> backup already ahead!
+    fs.writeFileSync(path.join(projectB, 'app.js'), 'v1 from B');
+    const loadedB = loadProject(projectB);
+    assert.equal(loadedB.engine.getBackupState().state, 'changed-elsewhere');
     assert.throws(
-      () => loadedA2.engine.push(loadedA2.workspace.scan()),
+      () => loadedB.engine.push(loadedB.workspace.scan()),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_CHANGED_ELSEWHERE'
     );
+    // Backup still has only Project A's snapshot
+    const backupSnaps = fs.readdirSync(path.join(sharedBackup, 'snapshots'));
+    assert.deepEqual(backupSnaps, [`${pA.snapshot.id}.json`]);
+  });
+
+  it('refuses disk push when an object inside the backup folder is corrupted', () => {
+    const projectDir = makeTempDir('commitx-corrupt-bk-');
+    const backupDir = path.join(makeTempDir('commitx-bk-store-'), 'vault-backup');
+
+    initProject(projectDir, { storageType: 'local', backupPath: backupDir });
+    fs.writeFileSync(path.join(projectDir, 'keep.txt'), 'unchanged');
+    fs.writeFileSync(path.join(projectDir, 'edit.txt'), 'v1');
+
+    const loaded1 = loadProject(projectDir);
+    const p1 = loaded1.engine.push(loaded1.workspace.scan());
+    const keepHash = p1.snapshot.files['keep.txt'];
+
+    // Corrupt keep.txt inside the backup folder
+    const backupObjPath = path.join(backupDir, 'objects', keepHash.slice(0, 2), keepHash.slice(2));
+    fs.writeFileSync(backupObjPath, 'CORRUPTED BACKUP OBJECT');
+
+    fs.writeFileSync(path.join(projectDir, 'edit.txt'), 'v2');
+    const loaded2 = loadProject(projectDir);
     assert.throws(
-      () => loadedA2.engine.restore(s1.id, loadedA2.workspace),
-      (err) => err instanceof CommitXError && err.code === 'STORAGE_CHANGED_ELSEWHERE'
+      () => loaded2.engine.push(loaded2.workspace.scan()),
+      (err) => err instanceof CommitXError && err.code === 'CORRUPTED_OBJECT'
     );
+
+    // New snapshot was NOT written to backup
+    assert.equal(fs.readdirSync(path.join(backupDir, 'snapshots')).length, 1);
+  });
+
+  it('allows setting a backup folder later with setProjectBackup without wiping local snapshots', () => {
+    const projectDir = makeTempDir();
+    const backupDir = path.join(makeTempDir(), 'late-backup');
+
+    initProject(projectDir, { storageType: 'local' });
+    fs.writeFileSync(path.join(projectDir, 'a.txt'), 'local first');
+    const loaded1 = loadProject(projectDir);
+    const c1 = loaded1.engine.commit(loaded1.workspace.scan());
+
+    // Push before backup is set fails with NO_BACKUP_CONFIGURED
+    assert.throws(
+      () => loaded1.engine.push(loaded1.workspace.scan()),
+      (err) => err instanceof CommitXError && err.code === 'NO_BACKUP_CONFIGURED'
+    );
+
+    setProjectBackup(projectDir, backupDir);
+    const loaded2 = loadProject(projectDir);
+    const pushed = loaded2.engine.push(loaded2.workspace.scan());
+    assert.equal(pushed.pushed, true);
+    assert.equal(pushed.autoCommitted, false);
+    assert.equal(pushed.copiedSnapshots, 1);
+    assert.equal(fs.existsSync(path.join(backupDir, 'snapshots', `${c1.snapshot.id}.json`)), true);
   });
 
   it('ignores OS/Drive metadata files like desktop.ini inside snapshots directory', () => {
@@ -287,9 +320,8 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     fs.writeFileSync(path.join(projectDir, 'a.txt'), 'hello');
 
     const { engine, workspace, storePath } = loadProject(projectDir);
-    const s1 = engine.push(workspace.scan()).snapshot;
+    const s1 = engine.commit(workspace.scan()).snapshot;
 
-    // Simulate Google Drive / Windows dropping desktop.ini inside snapshots/
     fs.writeFileSync(path.join(storePath, 'snapshots', 'desktop.ini'), '[.ShellClassInfo]');
     fs.writeFileSync(path.join(storePath, 'snapshots', 'orphaned.tmp-12345'), 'partial');
 
@@ -323,7 +355,7 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     );
   });
 
-  it('persists maxSizeMb in config.json and refuses disk push exceeding limit', () => {
+  it('persists maxSizeMb in config.json and refuses disk commit exceeding limit', () => {
     const projectDir = makeTempDir();
     const initRes = initProject(projectDir, {
       storageType: 'local',
@@ -333,16 +365,14 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     assert.equal(initRes.created, true);
     assert.equal(initRes.config.maxSizeMb, 0.5);
 
-    // Small file fits easily
     fs.writeFileSync(path.join(projectDir, 'small.txt'), 'hello');
     const loaded1 = loadProject(projectDir);
-    assert.equal(loaded1.engine.push(loaded1.workspace.scan()).created, true);
+    assert.equal(loaded1.engine.commit(loaded1.workspace.scan()).created, true);
 
-    // Adding a 700 KB file exceeds 0.5 MB limit -> refused with no new snapshot
     fs.writeFileSync(path.join(projectDir, 'big.bin'), crypto.randomBytes(700 * 1024));
     const loaded2 = loadProject(projectDir);
     assert.throws(
-      () => loaded2.engine.push(loaded2.workspace.scan()),
+      () => loaded2.engine.commit(loaded2.workspace.scan()),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
     );
     assert.equal(loaded2.engine.history().length, 1);
@@ -362,15 +392,14 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     );
   });
 
-  it('leaves zero objects, snapshots, or temp files when first push exceeds maxSizeMb, and allows deduplicated re-push within limit', () => {
+  it('leaves zero objects, snapshots, or temp files when first commit exceeds maxSizeMb, and allows deduplicated re-commit within limit', () => {
     const projectDir = makeTempDir();
     initProject(projectDir, { storageType: 'local', maxSizeMb: 0.5, register: false });
 
-    // First push larger than limit -> refused with zero artifacts left on disk
     fs.writeFileSync(path.join(projectDir, 'too-big.bin'), crypto.randomBytes(600 * 1024));
     const loaded1 = loadProject(projectDir);
     assert.throws(
-      () => loaded1.engine.push(loaded1.workspace.scan()),
+      () => loaded1.engine.commit(loaded1.workspace.scan()),
       (err) => err instanceof CommitXError && err.code === 'STORAGE_SIZE_LIMIT'
     );
 
@@ -380,16 +409,15 @@ describe('FolderStorage, DiskWorkspace & Project Lifecycle', () => {
     const allStoreNames = fs.readdirSync(storeRoot, { recursive: true }).map(String);
     assert.equal(allStoreNames.some((n) => n.includes('.tmp-')), false);
 
-    // Push 350 KB within 0.5 MB limit, then add a duplicate 350 KB copy -> succeeds via deduplication
     fs.rmSync(path.join(projectDir, 'too-big.bin'));
     const payload = crypto.randomBytes(350 * 1024);
     fs.writeFileSync(path.join(projectDir, 'copy1.bin'), payload);
     const loaded2 = loadProject(projectDir);
-    assert.equal(loaded2.engine.push(loaded2.workspace.scan()).created, true);
+    assert.equal(loaded2.engine.commit(loaded2.workspace.scan()).created, true);
 
     fs.writeFileSync(path.join(projectDir, 'copy2.bin'), payload);
     const loaded3 = loadProject(projectDir);
-    assert.equal(loaded3.engine.push(loaded3.workspace.scan()).created, true);
+    assert.equal(loaded3.engine.commit(loaded3.workspace.scan()).created, true);
     assert.equal(loaded3.engine.history().length, 2);
   });
 });
