@@ -199,21 +199,21 @@ function renderAuthGate() {
   el.authConfirm.value = '';
 
   if (!state.auth.configured) {
-    el.authHeading.textContent = 'Create Web Vault Login';
+    el.authHeading.textContent = 'Create CommitX offline vault login';
     el.authIntro.textContent =
-      'First-run setup: choose a local username and password to protect this offline browser view.';
+      'First-run setup: choose a local username and password for this offline viewer.';
     el.authConfirmWrap.classList.remove('hidden');
     el.authConfirm.required = true;
     el.authPassword.autocomplete = 'new-password';
-    el.authSubmitBtn.textContent = 'CREATE LOGIN & ENTER VAULT';
+    el.authSubmitBtn.textContent = 'Create login and enter';
   } else {
-    el.authHeading.textContent = 'Sign in to CommitX';
+    el.authHeading.textContent = 'CommitX offline vault sign in';
     el.authIntro.textContent =
-      'Enter your local CommitX web credentials to browse repositories, files, and commits.';
+      'Sign in with your local credentials to browse repositories, files, and diffs.';
     el.authConfirmWrap.classList.add('hidden');
     el.authConfirm.required = false;
     el.authPassword.autocomplete = 'current-password';
-    el.authSubmitBtn.textContent = 'SIGN IN';
+    el.authSubmitBtn.textContent = 'Sign in';
   }
 }
 
@@ -453,6 +453,21 @@ el.refreshReposBtn.addEventListener('click', () => renderReposPage());
 
 // ---- Shared Repo Header ----
 
+function setRouteTarget(elNode, hashUrl) {
+  if (elNode.tagName === 'A') {
+    elNode.href = hashUrl;
+  } else {
+    elNode.dataset.route = hashUrl;
+  }
+}
+
+document.addEventListener('click', (evt) => {
+  const btn = evt.target.closest('[data-route]');
+  if (btn && btn.dataset.route) {
+    window.location.hash = btn.dataset.route;
+  }
+});
+
 function updateRepoHeader(repo) {
   state.activeRepoId = repo.id;
   el.repoTitle.textContent = repo.name;
@@ -464,8 +479,8 @@ function updateRepoHeader(repo) {
   el.repoQuotaChip.textContent = `${used} / ${limit}`;
   el.tabCommitBadge.textContent = String(repo.commitCount ?? 0);
 
-  el.tabCode.href = `#/repo/${encodeURIComponent(repo.id)}/files`;
-  el.tabCommits.href = `#/repo/${encodeURIComponent(repo.id)}/commits`;
+  setRouteTarget(el.tabCode, `#/repo/${encodeURIComponent(repo.id)}/files`);
+  setRouteTarget(el.tabCommits, `#/repo/${encodeURIComponent(repo.id)}/commits`);
 }
 
 // ---- Page 2: File Browser ----
@@ -515,7 +530,10 @@ async function renderFilesPage(repoId, ref = '', dir = '') {
     // Active commit banner
     if (data.activeCommit) {
       el.commitBanner.classList.remove('hidden');
-      el.bannerCommitLink.href = `#/repo/${encodeURIComponent(repoId)}/commit/${encodeURIComponent(data.activeCommit.id)}`;
+      setRouteTarget(
+        el.bannerCommitLink,
+        `#/repo/${encodeURIComponent(repoId)}/commit/${encodeURIComponent(data.activeCommit.id)}`
+      );
       el.bannerCommitLink.textContent = data.activeCommit.shortId;
       el.bannerCommitMsg.textContent = data.activeCommit.message;
       el.bannerCommitMeta.textContent = `${formatTime(data.activeCommit.timestamp)} · ${data.activeCommit.fileCount} ${data.activeCommit.fileCount === 1 ? 'file' : 'files'}`;
@@ -816,7 +834,7 @@ async function renderCommitDetailPage(repoId, commitId) {
     el.diffCommitMsg.textContent = detail.commit.message;
     el.diffCommitTime.textContent = formatTime(detail.commit.timestamp);
     el.diffCommitFullSha.textContent = detail.commit.id;
-    el.diffBrowseFilesBtn.href = buildFilesUrl(repoId, detail.commit.id, '');
+    setRouteTarget(el.diffBrowseFilesBtn, buildFilesUrl(repoId, detail.commit.id, ''));
 
     el.diffCommitParent.replaceChildren();
     if (detail.commit.parent) {

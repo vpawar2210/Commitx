@@ -1,237 +1,239 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-type="software">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>COMMITX // Offline Vault</title>
+  <meta name="page-type" content="software" />
+  <meta name="description" content="CommitX offline read-only repository, snapshot, and diff viewer on 127.0.0.1." />
+  <title>COMMITX: Offline Vault</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="grid-backdrop" aria-hidden="true"></div>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
 
   <!-- Auth Gate (First-Run Setup or Sign In) -->
-  <div id="authScreen" class="auth-screen hidden">
-    <div class="auth-card">
-      <div class="auth-brand">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <div>
-          <h1 class="brand-title">COMMITX <span class="slash">//</span> <span class="cyan">VAULT</span></h1>
-          <p class="auth-sub mono">OFFLINE READ-ONLY BROWSER · 127.0.0.1</p>
-        </div>
-      </div>
-
-      <h2 id="authHeading" class="auth-heading">Sign in to CommitX</h2>
-      <p id="authIntro" class="muted auth-desc"></p>
-
-      <div id="authError" class="alert alert-error hidden" role="alert"></div>
-
-      <form id="authForm" class="auth-form" autocomplete="off">
-        <label class="field">
-          <span class="field-label">USERNAME</span>
-          <input
-            id="authUsername"
-            name="username"
-            type="text"
-            class="input mono"
-            required
-            minlength="2"
-            maxlength="32"
-            placeholder="developer"
-            autocomplete="username"
-          />
-        </label>
-
-        <label class="field">
-          <span class="field-label">PASSWORD</span>
-          <input
-            id="authPassword"
-            name="password"
-            type="password"
-            class="input mono"
-            required
-            minlength="6"
-            maxlength="256"
-            placeholder="At least 6 characters"
-            autocomplete="current-password"
-          />
-        </label>
-
-        <label id="authConfirmWrap" class="field hidden">
-          <span class="field-label">CONFIRM PASSWORD</span>
-          <input
-            id="authConfirm"
-            name="confirmPassword"
-            type="password"
-            class="input mono"
-            minlength="6"
-            maxlength="256"
-            placeholder="Re-enter password"
-            autocomplete="new-password"
-          />
-        </label>
-
-        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-full">
-          SIGN IN
-        </button>
-      </form>
-
-      <p class="auth-honest mono">
-        Security note: password is hashed locally with <code>crypto.scryptSync</code> and sessions use
-        <code>HttpOnly; SameSite=Strict</code> cookies. This protects the web UI only — files stored on disk are not encrypted.
-      </p>
-    </div>
-  </div>
-
-  <!-- Authenticated Read-Only GitHub-Style Shell -->
-  <div id="appShell" class="app-shell hidden">
-    <header class="navbar">
-      <div class="nav-inner">
-        <div class="nav-left">
-          <a href="#/repos" class="nav-brand">
-            <span class="brand-mark-sm" aria-hidden="true"></span>
-            <span class="mono nav-title">COMMITX <span class="slash">//</span> <span class="cyan">VAULT</span></span>
-          </a>
-          <span class="pill pill-offline mono">OFFLINE · READ-ONLY</span>
+  <main id="mainContent" class="main-wrap">
+    <section id="authScreen" class="auth-screen hidden" aria-labelledby="authHeading">
+      <div class="wrap auth-split">
+        <div class="auth-intro-col">
+          <p class="auth-kicker mono">COMMITX · 127.0.0.1</p>
+          <h1 id="authHeading" class="auth-heading">CommitX offline vault sign in</h1>
+          <p id="authIntro" class="auth-desc">
+            Sign in with your local credentials to browse repositories, files, and diffs.
+          </p>
         </div>
 
-        <nav id="breadcrumbs" class="breadcrumbs mono" aria-label="Breadcrumb"></nav>
+        <div class="auth-card">
+          <div id="authError" class="alert alert-error hidden" role="alert"></div>
 
-        <div class="nav-right">
-          <span id="navUser" class="nav-user mono">@user</span>
-          <button id="logoutBtn" type="button" class="btn btn-ghost btn-sm">SIGN OUT</button>
-        </div>
-      </div>
-    </header>
-
-    <main class="container">
-      <div id="pageAlert" class="alert hidden" role="status" aria-live="polite"></div>
-
-      <!-- Page 1: Repositories List -->
-      <section id="viewRepos" class="view hidden">
-        <div class="page-head">
-          <div>
-            <h1 class="page-title"><span class="idx">01 //</span> Repositories</h1>
-            <p class="muted">Local and Google Drive-synced CommitX vaults discovered on this machine.</p>
-          </div>
-          <div class="page-tools">
-            <input
-              id="repoSearch"
-              type="search"
-              class="input input-sm mono"
-              placeholder="Filter repositories..."
-              aria-label="Filter repositories"
-            />
-            <button id="refreshReposBtn" type="button" class="btn btn-ghost btn-sm">REFRESH</button>
-          </div>
-        </div>
-
-        <div id="repoList" class="repo-list"></div>
-      </section>
-
-      <!-- Shared Repo Header + Sub-Navigation for Code / Commits / Diff -->
-      <section id="repoFrame" class="view hidden">
-        <div class="repo-header">
-          <div class="repo-header-top">
-            <div class="repo-title-wrap">
-              <a href="#/repos" class="back-link mono">&larr; Repos</a>
-              <h1 id="repoTitle" class="repo-title mono">--</h1>
-              <span id="repoStatePill" class="pill mono">READY</span>
-            </div>
-            <div id="repoQuotaChip" class="quota-chip mono">--</div>
-          </div>
-
-          <div id="repoPathLine" class="repo-path mono muted">--</div>
-
-          <div class="repo-tabs" role="tablist">
-            <a id="tabCode" href="#/repos" class="repo-tab" role="tab">
-              <span>Code</span>
-            </a>
-            <a id="tabCommits" href="#/repos" class="repo-tab" role="tab">
-              <span>Commits</span>
-              <span id="tabCommitBadge" class="tab-count mono">0</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- Page 2: File Browser & File Viewer -->
-        <div id="viewFiles" class="subview hidden">
-          <div class="toolbar">
-            <label class="ref-picker">
-              <span class="field-label">SNAPSHOT</span>
-              <select id="refSelect" class="select mono" aria-label="Select snapshot"></select>
+          <form id="authForm" class="auth-form" autocomplete="off">
+            <label class="field">
+              <span class="field-label">Username</span>
+              <input
+                id="authUsername"
+                name="username"
+                type="text"
+                class="input mono"
+                required
+                minlength="2"
+                maxlength="32"
+                placeholder="developer"
+                autocomplete="username"
+              />
             </label>
-            <div id="dirBreadcrumbs" class="dir-crumbs mono"></div>
+
+            <label class="field">
+              <span class="field-label">Password</span>
+              <input
+                id="authPassword"
+                name="password"
+                type="password"
+                class="input mono"
+                required
+                minlength="6"
+                maxlength="256"
+                placeholder="At least 6 characters"
+                autocomplete="current-password"
+              />
+            </label>
+
+            <label id="authConfirmWrap" class="field hidden">
+              <span class="field-label">Confirm password</span>
+              <input
+                id="authConfirm"
+                name="confirmPassword"
+                type="password"
+                class="input mono"
+                minlength="6"
+                maxlength="256"
+                placeholder="Re-enter password"
+                autocomplete="new-password"
+              />
+            </label>
+
+            <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-full">
+              Sign in
+            </button>
+            <p id="authStatus" class="sr-only" role="status" aria-live="polite"></p>
+          </form>
+
+          <p class="auth-honest">
+            Hashed locally with <code>crypto.scryptSync</code>. Protects the web UI only.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Authenticated Read-Only Shell -->
+    <div id="appShell" class="app-shell hidden">
+      <header class="navbar">
+        <div class="nav-inner">
+          <div class="nav-left">
+            <button type="button" class="nav-brand" data-route="#/repos">
+              <span class="nav-title mono">COMMITX</span>
+            </button>
+            <span class="status-tag">Read-only · 127.0.0.1</span>
           </div>
 
-          <div id="commitBanner" class="commit-banner hidden">
-            <div class="commit-banner-left">
-              <a id="bannerCommitLink" class="sha-pill mono" href="#/repos">-------</a>
-              <span id="bannerCommitMsg" class="commit-banner-msg mono">--</span>
-            </div>
-            <div id="bannerCommitMeta" class="commit-banner-meta mono muted">--</div>
-          </div>
+          <nav id="breadcrumbs" class="breadcrumbs mono" aria-label="Breadcrumb"></nav>
 
-          <div id="fileTreeCard" class="card">
-            <div id="fileTreeList" class="tree-list"></div>
-          </div>
-
-          <!-- Inline Read-Only File Viewer -->
-          <div id="fileViewerCard" class="card hidden">
-            <div class="viewer-head">
-              <div class="viewer-path-wrap">
-                <button id="backToTreeBtn" type="button" class="btn btn-ghost btn-sm">&larr; Back</button>
-                <code id="viewerPath" class="viewer-path mono">--</code>
-              </div>
-              <div class="viewer-meta mono">
-                <span id="viewerSize">--</span>
-                <span id="viewerHash" class="cyan">--</span>
-                <span class="pill pill-ok">SHA-256 VERIFIED</span>
-              </div>
-            </div>
-            <div id="viewerBody" class="viewer-body"></div>
+          <div class="nav-right">
+            <span id="navUser" class="nav-user mono">@user</span>
+            <button id="logoutBtn" type="button" class="btn btn-ghost btn-sm">Sign out</button>
           </div>
         </div>
+      </header>
 
-        <!-- Page 3: Commit History -->
-        <div id="viewCommits" class="subview hidden">
-          <div id="commitHistoryList" class="commit-list"></div>
-        </div>
+      <div class="container">
+        <div id="pageAlert" class="alert hidden" role="status" aria-live="polite"></div>
 
-        <!-- Page 4: Commit Detail & Diff View -->
-        <div id="viewCommitDetail" class="subview hidden">
-          <div class="commit-detail-card card">
-            <div class="commit-detail-top">
-              <div>
-                <h2 id="diffCommitMsg" class="diff-commit-title">--</h2>
-                <div class="commit-detail-meta mono muted">
-                  <span id="diffCommitTime">--</span>
-                  <span>&middot;</span>
-                  <span id="diffCommitParentWrap">parent: <span id="diffCommitParent">--</span></span>
+        <!-- Page 1: Repositories List -->
+        <section id="viewRepos" class="view hidden" aria-labelledby="reposTitle">
+          <div class="page-head">
+            <div>
+              <h1 id="reposTitle" class="page-title">Repositories</h1>
+              <p class="page-sub">Local and Drive-synced CommitX vaults on this machine.</p>
+            </div>
+            <div class="page-tools">
+              <input
+                id="repoSearch"
+                type="search"
+                class="input input-sm"
+                placeholder="Filter repositories..."
+                aria-label="Filter repositories"
+              />
+              <button id="refreshReposBtn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+          </div>
+
+          <div id="repoList" class="repo-list"></div>
+        </section>
+
+        <!-- Shared Repo Header + Sub-Navigation for Code / Commits / Diff -->
+        <section id="repoFrame" class="view hidden" aria-labelledby="repoTitle">
+          <div class="repo-header">
+            <div class="repo-header-top">
+              <div class="repo-title-wrap">
+                <button type="button" class="back-link mono" data-route="#/repos">&larr; Repos</button>
+                <h1 id="repoTitle" class="repo-title mono">--</h1>
+                <span id="repoStatePill" class="pill mono">Ready</span>
+              </div>
+              <div id="repoQuotaChip" class="quota-chip mono">--</div>
+            </div>
+
+            <div id="repoPathLine" class="repo-path mono">--</div>
+
+            <div class="repo-tabs" role="tablist">
+              <button id="tabCode" type="button" class="repo-tab" role="tab" data-route="#/repos">
+                <span>Code</span>
+              </button>
+              <button id="tabCommits" type="button" class="repo-tab" role="tab" data-route="#/repos">
+                <span>Commits</span>
+                <span id="tabCommitBadge" class="tab-count mono">0</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Page 2: File Browser & File Viewer -->
+          <div id="viewFiles" class="subview hidden">
+            <div class="toolbar">
+              <label class="ref-picker">
+                <span class="field-label">Snapshot</span>
+                <select id="refSelect" class="select mono" aria-label="Select snapshot"></select>
+              </label>
+              <div id="dirBreadcrumbs" class="dir-crumbs mono"></div>
+            </div>
+
+            <div id="commitBanner" class="commit-banner hidden">
+              <div class="commit-banner-left">
+                <button id="bannerCommitLink" type="button" class="sha-pill mono" data-route="#/repos">-------</button>
+                <span id="bannerCommitMsg" class="commit-banner-msg mono">--</span>
+              </div>
+              <div id="bannerCommitMeta" class="commit-banner-meta mono">--</div>
+            </div>
+
+            <div id="fileTreeCard" class="card">
+              <div id="fileTreeList" class="tree-list"></div>
+            </div>
+
+            <!-- Inline Read-Only File Viewer -->
+            <div id="fileViewerCard" class="card hidden">
+              <div class="viewer-head">
+                <div class="viewer-path-wrap">
+                  <button id="backToTreeBtn" type="button" class="btn btn-ghost btn-sm">&larr; Back</button>
+                  <code id="viewerPath" class="viewer-path mono">--</code>
+                </div>
+                <div class="viewer-meta mono">
+                  <span id="viewerSize">--</span>
+                  <span id="viewerHash" class="cyan">--</span>
+                  <span class="pill pill-ok">SHA-256 verified</span>
                 </div>
               </div>
-              <div class="commit-detail-actions">
-                <a id="diffBrowseFilesBtn" class="btn btn-outline btn-sm" href="#/repos">BROWSE FILES</a>
-              </div>
+              <div id="viewerBody" class="viewer-body"></div>
             </div>
-
-            <div class="commit-sha-bar mono">
-              <span class="muted">SHA-256</span>
-              <code id="diffCommitFullSha" class="cyan break-all">--</code>
-            </div>
-
-            <div id="diffStatsBar" class="diff-stats-bar mono"></div>
           </div>
 
-          <div id="diffFilesContainer" class="diff-files"></div>
-        </div>
-      </section>
-    </main>
+          <!-- Page 3: Commit History -->
+          <div id="viewCommits" class="subview hidden">
+            <div id="commitHistoryList" class="commit-list"></div>
+          </div>
 
-    <footer class="footer mono">
-      <span>COMMITX // OFFLINE READ-ONLY VAULT (127.0.0.1)</span>
-      <span>ZERO CDN · ZERO TELEMETRY · SHA-256 VERIFIED</span>
-    </footer>
-  </div>
+          <!-- Page 4: Commit Detail & Diff View -->
+          <div id="viewCommitDetail" class="subview hidden">
+            <div class="commit-detail-card card">
+              <div class="commit-detail-top">
+                <div>
+                  <h2 id="diffCommitMsg" class="diff-commit-title">--</h2>
+                  <div class="commit-detail-meta mono">
+                    <span id="diffCommitTime">--</span>
+                    <span>&middot;</span>
+                    <span id="diffCommitParentWrap">parent: <span id="diffCommitParent">--</span></span>
+                  </div>
+                </div>
+                <div class="commit-detail-actions">
+                  <button id="diffBrowseFilesBtn" type="button" class="btn btn-outline btn-sm" data-route="#/repos">Browse files</button>
+                </div>
+              </div>
+
+              <div class="commit-sha-bar mono">
+                <span class="sha-label">SHA-256</span>
+                <code id="diffCommitFullSha" class="cyan break-all">--</code>
+              </div>
+
+              <div id="diffStatsBar" class="diff-stats-bar mono"></div>
+            </div>
+
+            <div id="diffFilesContainer" class="diff-files"></div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="footer mono">
+        <span>COMMITX · Offline Read-Only Vault (127.0.0.1)</span>
+        <span>SHA-256 Verified</span>
+      </footer>
+    </div>
+  </main>
 
   <script type="module" src="/app.js"></script>
 </body>
