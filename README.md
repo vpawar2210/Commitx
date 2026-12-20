@@ -31,7 +31,7 @@ CommitX is not a Git wrapper and is **not compatible with `.git` repositories**.
 - **SHA-256 verified:** Every file is stored by its SHA-256 content hash and re-checked on write, `push`, `web` view, and `restore`.
 - **Your storage, with a size cap:** Choose your local store folder, an optional backup folder (local or Drive-synced), and a maximum size in MB enforced before writing.
 - **Automatic messages & project runner:** Deterministic, testable rules — no AI models anywhere.
-- **Zero dependencies & tested:** Plain Node.js 20+ built-in modules only, backed by **109 automated tests** via `npm test`.
+- **Zero dependencies & tested:** Plain Node.js 20+ built-in modules only, backed by **114 automated tests** via `npm test`.
 
 ---
 
@@ -92,7 +92,7 @@ No installation of third-party packages, accounts, or internet access is require
 ```bash
 git clone https://github.com/vpawar2210/Commitx.git
 cd Commitx
-npm test                 # runs all 109 automated tests across 11 suites
+npm test                 # runs all 114 automated tests across 11 suites
 node cli.js web --demo   # or `commitx web --demo` after `npm link`
 ```
 
@@ -383,6 +383,10 @@ CommitX is intentionally small and honest about what it does not do:
 - **Whole-file storage (no delta compression):** Modifying 1 byte of a large file stores the full new version under its new SHA-256 hash.
 - **Large repositories:** Very large folders will be slower because every tracked file is read and hashed on each `commit`/`status` (measured at ~46 s for the first `commit` and ~2 s for a no-op `commit` on 10,000 small files).
 - **Force-closing demo mode leaves temp folders:** Closing the terminal window directly (instead of pressing `Ctrl+C`) during `commitx web --demo` skips cleanup and leaves `commitx-demo-*` directories in the OS temp folder.
+- **Whole-file memory usage:** Files are read into RAM with `fs.readFileSync`; a very large single file may hit memory limits.
+- **Restore Pass 2 has no rollback:** If a disk write fails mid-restore (such as disk full or permission denied), earlier files remain overwritten.
+- **Case-colliding paths:** On Windows/macOS, manifests containing both `a.txt` and `A.txt` can overwrite one another on restore.
+- **Commit messages are printed verbatim:** Raw ANSI/control sequences in a message execute in `history`/`status`/`diff` unless output is piped or `NO_COLOR` is set.
 - **Empty directories, symbolic links, and POSIX mode bits:** CommitX tracks regular file contents (`path -> hash`); empty directories are not recorded, symbolic links are skipped during scan and rejected during restore to prevent path escape, and executable permission bits are not stored in manifests.
 - **Manual browser & TTY checks not simulated in `node --test`:** Visual rendering at 375px/768px in DevTools, reloading with Wi-Fi physically disabled, live interactive TTY `Ctrl+C` signals, and clicking the real browser Back button after logout are supported by the implementation (`@media` breakpoints, zero external URLs + `default-src 'self'` CSP, `SIGINT` handlers, `Cache-Control: no-store` + DOM clearing) and should be verified directly in your own browser and terminal.
 
