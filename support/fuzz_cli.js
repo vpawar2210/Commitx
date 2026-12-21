@@ -93,7 +93,7 @@ function buildMutatedCliCases(count, seed) {
  * Executes `count` (default 50) mutated CLI subprocesses against an isolated
  * initialized temp project folder and verifies exit codes and stderr hygiene.
  */
-export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrency = 2 } = {}) {
+export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrency = 4 } = {}) {
   const t0 = performance.now();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'commitx-fuzz-cli-'));
   const tempDir = path.join(tempRoot, 'proj');
