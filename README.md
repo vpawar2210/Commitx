@@ -33,7 +33,7 @@ CommitX is not a Git wrapper and is **not compatible with `.git` repositories**.
 - **SHA-256 verified:** Every file is stored by its SHA-256 content hash and re-checked on write, `push`, `web` view, and `restore`.
 - **Your storage, with a size cap:** Choose your local store folder, an optional backup folder (local or Drive-synced), and a maximum size in MB enforced before writing.
 - **Automatic messages & project runner:** Deterministic, testable rules — no AI models anywhere.
-- **Zero dependencies & tested:** Plain Node.js 20+ built-in modules only, backed by **114 automated tests** via `npm test`.
+- **Zero dependencies & tested:** Plain Node.js 20+ built-in modules only, backed by **130 automated tests** via `npm test`.
 
 ---
 
@@ -94,7 +94,7 @@ No installation of third-party packages, accounts, or internet access is require
 ```bash
 git clone https://github.com/vpawar2210/Commitx.git
 cd Commitx
-npm test                 # runs all 114 automated tests across 11 suites
+npm test                 # runs all 130 automated tests across 14 suites
 node cli.js web --demo   # or `commitx web --demo` after `npm link`
 ```
 
@@ -176,7 +176,7 @@ Run `commitx web` (or `npm run ui`) in any project folder to start a local serve
 
 ## Running the Test Suite
 
-One command runs all **114 tests** across 11 suites using Node's built-in test runner:
+One command runs all **130 tests** across 14 suites using Node's built-in test runner:
 
 ```bash
 npm test
@@ -218,7 +218,7 @@ commitx/
   src/ui.js         Restrained cyberpunk ANSI formatting with NO_COLOR & non-TTY support
   src/web.js        127.0.0.1-only read-only GitHub-style HTTP server & unified line-diff engine
   web/              Offline responsive HTML/CSS/JS frontend (zero CDNs, zero external fonts)
-  test/             Automated test suites for node --test (114 tests across 11 suites)
+  test/             Automated test suites for node --test (130 tests across 14 suites)
 ```
 
 ---
@@ -233,7 +233,7 @@ commitx/
 
 ---
 
-## Precision Test Index (All 114 Tests Mapped 1-to-1)
+## Precision Test Index (All 130 Tests Mapped 1-to-1)
 
 Every entry below matches an exact `it(...)` test name executed by `npm test`. No untested claims are listed.
 
