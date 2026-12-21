@@ -1,0 +1,8 @@
+{
+  "version": "1",
+  "id": 123456789,
+  "parent": {},
+  "timestamp": 99999999,
+  "message": ["not", "a", "string"],
+  "files": ["app.js", "not-a-map"]
+}

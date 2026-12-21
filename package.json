@@ -15,6 +15,10 @@
   },
   "scripts": {
     "test": "node --test",
+    "test:oracle": "node --test test/oracle.test.js",
+    "test:property": "node --test test/property.test.js",
+    "test:fuzz": "node --test test/fuzz.test.js",
+    "fuzz": "node support/fuzz_inprocess.js",
     "ui": "node src/web.js"
   },
   "keywords": [

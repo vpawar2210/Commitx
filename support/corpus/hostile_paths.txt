@@ -1,0 +1,14 @@
+../secret.txt
+a/../../etc/passwd
+..
+.
+./file.txt
+/etc/passwd
+\Windows\System32\cmd.exe
+\\server\share\file.txt
+C:\Users\secret.txt
+C:/Users/secret.txt
+d:relative.txt
+dir/sub/
+a//b.txt
+a/./b.txt

@@ -2,6 +2,8 @@
 
 > **Code Olympics Winter Championship 2026 — Precision Lane**
 
+**Verification & Evidence:** [Claims Ledger](docs/CLAIMS.md) · [Reference Oracle](oracle/README.md) · [Property Tests](support/PROPERTY_README.md) · [Fuzz Harness](support/FUZZ_README.md)
+
 Simple, offline, SHA-256 verified version history for the terminal — written in plain Node.js with zero external packages.
 
 ---
@@ -362,6 +364,28 @@ Every entry below matches an exact `it(...)` test name executed by `npm test`. N
 - `demo mode uses isolated temp data and never reads or modifies ~/.commitx/web-auth.json or real stores`
 - `demo mode picks another free 127.0.0.1 port automatically when the requested port is busy`
 - `rejects requests with untrusted, missing, or IPv6 Host headers and allows 127.0.0.1 and localhost`
+
+### `test/oracle.test.js` (6 tests)
+- `test_scan_matches_oracle: production scan matches independent scan_oracle on random trees`
+- `test_manifest_canonical_matches_oracle: production manifest files map matches independent manifest_oracle and directory walk`
+- `test_hash_matches_node_crypto: production sha256 matches independent node:crypto stream and buffer hash`
+- `test_diff_matches_oracle: production diff matches independent diff_oracle on random manifest pairs`
+- `test_restore_result_matches_oracle: production restore matches independent restore_oracle byte-for-byte`
+- `test_push_store_hashes_match_oracle: pushed backup objects match independent oracle hashes and manifest entries`
+
+### `test/property.test.js` (7 tests)
+- `property invariant commit_idempotence holds across 200 pinned seeds`
+- `property invariant restore_roundtrip holds across 200 pinned seeds`
+- `property invariant push_hash_consistency holds across 200 pinned seeds`
+- `property invariant corruption_detected and untouched target workspace holds across 200 pinned seeds`
+- `property invariant determinism with injected clock holds across 200 pinned seeds`
+- `property invariant path_safety rejects hostile paths across 200 pinned seeds`
+- `property invariant diff_path_set_symmetry holds across 200 pinned seeds`
+
+### `test/fuzz.test.js` (3 tests)
+- `test_fuzz_corpus_seeds: all static corpus seeds are handled safely with typed CommitXError`
+- `test_fuzz_inprocess_3000_cases: 3,000 seeded in-process fuzz cases produce zero uncaught exceptions under 30s`
+- `test_fuzz_cli_50_cases: 50 mutated CLI subprocesses exit 0 or 1 with documented error codes and no stack trace`
 
 ---
 

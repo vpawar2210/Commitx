@@ -1,0 +1,9 @@
+{
+  "hugeFloat": 1e308,
+  "negativeZero": -0,
+  "negativeHuge": -99999999999999999999999,
+  "zero": 0,
+  "overflowString": "1e309",
+  "nanString": "NaN",
+  "infString": "Infinity"
+}
