@@ -23,9 +23,11 @@ const CLI_PATH = path.join(ROOT_DIR, 'cli.js');
 
 function runOneCli(args, cwd, commitxHome) {
   return new Promise((resolve) => {
+    const env = { ...process.env, NO_COLOR: '1', COMMITX_NO_OPEN: '1', COMMITX_HOME: commitxHome };
+    delete env.FORCE_COLOR;
     const child = spawn(process.execPath, [CLI_PATH, ...args], {
       cwd,
-      env: { ...process.env, NO_COLOR: '1', COMMITX_NO_OPEN: '1', COMMITX_HOME: commitxHome },
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
     });
