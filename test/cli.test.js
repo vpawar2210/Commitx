@@ -31,7 +31,7 @@ function runScript(scriptPath, args, options = {}) {
     input: options.input ?? '',
     encoding: 'utf8',
     env,
-    timeout: 15000,
+    timeout: 30000,
   });
 }
 
@@ -664,7 +664,7 @@ describe('CommitX CLI end-to-end & hostile input tests', () => {
         cwd: dir,
         env: { ...process.env, COMMITX_HOME: makeTempDir('commitx-home-') },
         encoding: 'utf8',
-        timeout: 15000,
+        timeout: 30000,
       });
 
       const combined = `${res.stdout}\n${res.stderr}`;

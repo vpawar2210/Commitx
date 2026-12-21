@@ -14,7 +14,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-concurrency=2",
     "test:oracle": "node --test test/oracle.test.js",
     "test:property": "node --test test/property.test.js",
     "test:fuzz": "node --test test/fuzz.test.js",
