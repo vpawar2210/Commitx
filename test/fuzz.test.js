@@ -21,7 +21,7 @@ describe('Fuzz Harness (3,000 in-process + 50 CLI subprocess cases)', () => {
   });
 
   it('test_fuzz_cli_50_cases: 50 mutated CLI subprocesses exit 0 or 1 with documented error codes and no stack trace', async () => {
-    const res = await runCliFuzzSample({ count: 50, seed: 20261222, concurrency: 4 });
+    const res = await runCliFuzzSample({ count: 50, seed: 20261222, concurrency: 2 });
     assert.equal(res.casesRun, 50);
     assert.deepEqual(res.failures, [], `CLI fuzz failures: ${JSON.stringify(res.failures)}`);
     assert.ok(res.wallClockMs < 30_000, `Expected < 30,000 ms, took ${res.wallClockMs} ms`);

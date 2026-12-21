@@ -21,11 +21,11 @@ import { createRng, pick, genHostilePath } from './property_generators.js';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = path.join(ROOT_DIR, 'cli.js');
 
-function runOneCli(args, cwd) {
+function runOneCli(args, cwd, commitxHome) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI_PATH, ...args], {
       cwd,
-      env: { ...process.env, NO_COLOR: '1', COMMITX_NO_OPEN: '1' },
+      env: { ...process.env, NO_COLOR: '1', COMMITX_NO_OPEN: '1', COMMITX_HOME: commitxHome },
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
     });
@@ -93,14 +93,18 @@ function buildMutatedCliCases(count, seed) {
  * Executes `count` (default 50) mutated CLI subprocesses against an isolated
  * initialized temp project folder and verifies exit codes and stderr hygiene.
  */
-export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrency = 4 } = {}) {
+export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrency = 2 } = {}) {
   const t0 = performance.now();
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'commitx-fuzz-cli-'));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'commitx-fuzz-cli-'));
+  const tempDir = path.join(tempRoot, 'proj');
+  const commitxHome = path.join(tempRoot, 'home');
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.mkdirSync(commitxHome, { recursive: true });
 
   try {
     // Initialize the isolated temp workspace once so initialized commands exercise real validation
     fs.writeFileSync(path.join(tempDir, 'sample.txt'), 'cli-fuzz-seed\n', 'utf8');
-    const initRes = await runOneCli(['init', '--local', '--max-size', '10'], tempDir);
+    const initRes = await runOneCli(['init', '--local', '--max-size', '10'], tempDir, commitxHome);
     if (initRes.code !== 0) {
       throw new Error(`Failed to initialize CLI fuzz temp workspace: ${initRes.stderr}`);
     }
@@ -113,7 +117,7 @@ export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrenc
       while (cursor < argCases.length) {
         const idx = cursor;
         cursor += 1;
-        results[idx] = await runOneCli(argCases[idx], tempDir);
+        results[idx] = await runOneCli(argCases[idx], tempDir, commitxHome);
       }
     }
 
@@ -170,7 +174,7 @@ export async function runCliFuzzSample({ count = 50, seed = 20261222, concurrenc
       wallClockMs: Number((performance.now() - t0).toFixed(2)),
     };
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
